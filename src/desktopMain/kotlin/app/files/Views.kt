@@ -1,6 +1,7 @@
 package app.files
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -25,6 +26,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.input.pointer.isShiftPressed
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -402,10 +405,31 @@ fun ItemBox(s: AppState, t: TabState, item: FileItem, items: List<FileItem>, mod
     val cut = s.clipboard?.let { it.cut && item.path in it.paths } == true
     val hoverSrc = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val hovered by hoverSrc.collectIsHoveredAsState()
+    var rowCoords by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
     CompositionLocalProvider(LocalRow provides RowCtx(s, t, item, hovered)) {
     Box(
         modifier
+            .onGloballyPositioned { rowCoords = it }
             .hoverable(hoverSrc)
+            .pointerInput(item.path) {
+                detectDragGestures(
+                    onDragStart = { offset ->
+                        val paths = if (item.path in t.selection) t.selection.toList() else listOf(item.path)
+                        val isCut = s.clipboard?.let { it.cut && paths.all(it.paths::contains) } == true
+                        s.fileDrag = FileDrag(paths).also { d -> d.pos = rowCoords?.localToRoot(offset) ?: offset; d.move = isCut }
+                    },
+                    onDrag = { change, _ ->
+                        change.consume()
+                        s.fileDrag?.let { d -> d.pos = rowCoords?.localToRoot(change.position) ?: change.position }
+                    },
+                    onDragEnd = {
+                        val d = s.fileDrag
+                        s.fileDrag = null
+                        d?.let { drag -> s.folderDropRects.entries.firstOrNull { it.value.contains(drag.pos) }?.key?.let { s.dropFiles(drag.paths, it, drag.move) } }
+                    },
+                    onDragCancel = { s.fileDrag = null },
+                )
+            }
             .contextMenu(onOpen = { s.activate(t); if (item.path !in t.selection) { t.selection = setOf(item.path); t.anchor = item.path } }) { itemMenu(s, item) }
             .itemPointer(
                 onPress = { ctrl, shift -> s.activate(t); s.click(item, ctrl, shift, items) },

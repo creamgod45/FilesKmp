@@ -283,7 +283,7 @@ fun SidebarTree(s: AppState, path: String, label: String, depth: Int = 1, icon: 
     SidebarRow(label, depth, s.tab.location.equals(path, true), chevron = true, expanded = expanded,
         onToggle = { s.toggleTree(path) },
         menu = { sidebarFolderMenu(s, path, tree = true) },
-        onClick = { s.navigate(path) }, icon = icon)
+        onClick = { s.navigate(path) }, icon = icon, dropState = s, dropPath = path)
     if (expanded) {
         val children = s.treeChildren[path]
         if (children == null) T(S.loading, Modifier.padding(start = ((depth + 1) * 14 + 25).dp), size = 12.sp)

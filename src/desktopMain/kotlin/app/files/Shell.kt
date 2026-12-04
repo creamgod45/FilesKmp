@@ -16,6 +16,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
@@ -583,11 +585,14 @@ fun SidebarRow(
     onToggle: (() -> Unit)? = null,
     menu: (() -> List<MenuEntry>)? = null,
     onClick: () -> Unit,
+    dropState: AppState? = null,
+    dropPath: String? = null,
     icon: @Composable () -> Unit,
 ) {
     val p = LocalPalette.current
     val m = Modifier.fillMaxWidth().height(M.SIDEBAR_ROW.dp).padding(vertical = 2.dp)
-    Box(if (menu != null) m.contextMenu(entries = menu) else m) {
+    val positioned = if (dropPath != null && dropState != null) m.onGloballyPositioned { dropState.folderDropRects[dropPath] = it.boundsInRoot() } else m
+    Box(if (menu != null) positioned.contextMenu(entries = menu) else positioned) {
         Hover(Modifier.fillMaxSize(), onClick = onClick, selected = selected, selectedColor = p.hover) {
             Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.width(M.SIDEBAR_INDICATOR_W.dp).height(M.SIDEBAR_INDICATOR_H.dp).clip(RoundedCornerShape(2.dp)).background(if (selected) p.accent else Color.Transparent))
@@ -692,10 +697,19 @@ fun StatusCenter(s: AppState) {
         T("One task per disk at a time; tasks on different disks run together.", Modifier.padding(top = 2.dp, bottom = 8.dp), size = 12.sp, color = p.textSecondary, maxLines = 2)
         // A running (or finished, not yet closed) shortcut, above the file operations.
         s.flowRun?.let { r -> FlowRunCard(s, r); Spacer(Modifier.height(8.dp)) }
-        if (CopyEngine.jobs.isEmpty() && s.flowRun == null) {
+        if (CopyEngine.jobs.isEmpty() && s.flowRun == null && s.deleteBusy == null) {
             T("No file operations yet", Modifier.padding(vertical = 16.dp), color = p.textSecondary)
         }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (s.deleteBusy != null) item(key = "delete-progress") {
+                Column(Modifier.fillMaxWidth().background(p.control, RoundedCornerShape(6.dp)).border(1.dp, p.controlStroke, RoundedCornerShape(6.dp)).padding(10.dp)) {
+                    T(if (S.zh) "正在刪除" else "Deleting files", size = 13.sp, weight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(6.dp))
+                    ProgressBar(0f, Modifier.fillMaxWidth(), color = p.accent)
+                    Spacer(Modifier.height(6.dp))
+                    T(s.deleteBusy ?: "", size = 12.sp, color = p.textSecondary)
+                }
+            }
             items(CopyEngine.jobs, key = { it.id }) { job -> JobCard(job) }
         }
     }

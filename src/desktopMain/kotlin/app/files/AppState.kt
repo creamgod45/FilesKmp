@@ -252,6 +252,8 @@ class AppState(val scope: CoroutineScope) {
     val tabRects = mutableStateMapOf<Tab, androidx.compose.ui.geometry.Rect>()
     var tabStripRect by mutableStateOf(androidx.compose.ui.geometry.Rect.Zero)
     var paneAreaRect by mutableStateOf(androidx.compose.ui.geometry.Rect.Zero)
+    var fileDrag by mutableStateOf<FileDrag?>(null)
+    val folderDropRects = mutableStateMapOf<String, androidx.compose.ui.geometry.Rect>()
     var searchText by mutableStateOf("")
     var searchRequest by mutableStateOf(0)
     var textFocus by mutableStateOf(false)
@@ -1259,6 +1261,13 @@ class AppState(val scope: CoroutineScope) {
         if (clip.cut) clipboard = null
     }
 
+    fun dropFiles(paths: List<String>, folder: String, move: Boolean) {
+        val valid = paths.filter { !isNetworkPlace(it) && !it.equals(folder, true) && !folder.startsWith(it.trimEnd('\\') + "\\", true) }
+        if (valid.isEmpty()) return
+        CopyEngine.submit(if (move) OpKind.Move else OpKind.Copy, valid, folder)
+        statusCenterOpen = true
+    }
+
     fun newFolder() {
         if (!canCreateHere) return
         afterCreate(Fs.newFolder(tab.location, S.newFolder))
@@ -1310,7 +1319,9 @@ class AppState(val scope: CoroutineScope) {
         if (paths.isEmpty()) return
         val t = tab
         if (t.isRecycleBin) {
-            scope.launch { withContext(Dispatchers.IO) { RecycleBin.purge(paths) }; reloadRecyclePanes() }
+            statusCenterOpen = true
+            deleteBusy = S.deleting(0)
+            scope.launch { withContext(Dispatchers.IO) { RecycleBin.purge(paths) }; deleteBusy = null; reloadRecyclePanes() }
             return
         }
         // Permanent: always the inside-out delete (SafeDelete), which also clears read-only and handles long paths.
@@ -1335,6 +1346,7 @@ class AppState(val scope: CoroutineScope) {
     fun safeDelete(paths: List<String>, toRecycleBin: Boolean) {
         if (paths.isEmpty() || deleteBusy != null) return
         val t = tab
+        statusCenterOpen = true
         deleteBusy = S.deleting(0)
         scope.launch {
             val r = withContext(Dispatchers.IO) {

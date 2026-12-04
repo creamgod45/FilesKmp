@@ -41,6 +41,11 @@ class TabDrag(val tab: Tab, val title: String) {
     var pos by mutableStateOf(Offset.Zero)
 }
 
+class FileDrag(val paths: List<String>) {
+    var pos by mutableStateOf(Offset.Zero)
+    var move by mutableStateOf(false)
+}
+
 /** Which half of the file area a dropped tab takes. */
 enum class SplitZone(val arrangement: PaneArrangement, val first: Boolean) {
     Left(PaneArrangement.Vertical, true), Right(PaneArrangement.Vertical, false),
