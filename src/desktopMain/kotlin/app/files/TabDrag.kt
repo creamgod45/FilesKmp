@@ -3,6 +3,11 @@ package app.files
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isAltPressed
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -43,7 +48,135 @@ class TabDrag(val tab: Tab, val title: String) {
 
 class FileDrag(val paths: List<String>) {
     var pos by mutableStateOf(Offset.Zero)
+    /** The files were cut: dropping moves them, wherever they land. */
     var move by mutableStateOf(false)
+
+    /**
+     * Explorer's rule: Ctrl copies, Shift moves; otherwise the same volume moves and another volume copies.
+     * [folder] is where the pointer is.
+     */
+    fun movesInto(folder: String): Boolean = when {
+        DragKeys.ctrl -> false
+        DragKeys.shift || move -> true
+        else -> paths.all { sameVolume(it, folder) }
+    }
+}
+
+/** A single folder being dragged can also be dropped on the file area to open it in a new split pane. */
+val FileDrag.splitsPane: Boolean get() = paths.size == 1 && runCatching { java.io.File(paths[0]).isDirectory }.getOrDefault(false)
+
+/** Opens [path] in a new pane on the [zone] side of the current tab (same merge as a dragged tab). */
+fun AppState.dropFolderIntoPanes(path: String, zone: SplitZone) {
+    val moving = TabState(path).also { load(it) }
+    mergeIntoPanes(currentTab, moving, zone)
+}
+
+/** Ends a file drag: onto a folder row copies/moves; a lone folder onto the file area splits. */
+fun AppState.finishFileDrag() {
+    val d = fileDrag ?: return
+    fileDrag = null
+    val target = folderDropRects.entries.firstOrNull { it.value.contains(d.pos) }?.key
+    if (target != null) { dropFiles(d.paths, target, d.movesInto(target)); return }
+    if (d.splitsPane) splitZoneAt(d.pos, paneAreaRect)?.let { dropFolderIntoPanes(d.paths[0], it) }
+}
+
+/**
+ * A drag that starts on this node and survives the clicks inside it. The built-in drag detector treats a release that a
+ * click handler (row selection, a button) already took as "cancelled", so a drop never arrived; this one reads the pointer
+ * before its children do and only consumes the moves once the drag has started.
+ */
+fun Modifier.fileDragSource(
+    s: AppState,
+    key: Any?,
+    onStart: (Offset) -> Unit,
+    onMove: (Offset) -> Unit,
+    onEnd: () -> Unit,
+): Modifier = pointerInput(key) {
+    val slop = viewConfiguration.touchSlop
+    awaitPointerEventScope {
+        while (true) {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val primary = currentEvent.buttons.isPrimaryPressed
+            var dragging = false
+            // Settings: a move made before the hold time is up is not a drag (so a quick swipe or a clumsy click never picks files up).
+            var eligible = primary
+            while (true) {
+                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                if (ch.changedToUpIgnoreConsumed()) {
+                    if (dragging) { ch.consume(); onEnd() }
+                    break
+                }
+                if (!eligible) continue
+                if (!dragging && (ch.position - down.position).getDistance() > slop) {
+                    val heldMs = ch.uptimeMillis - down.uptimeMillis
+                    if (heldMs < s.dragDelayMs || (s.dragNeedsAlt && !ev.keyboardModifiers.isAltPressed)) { eligible = false; continue }
+                    dragging = true; onStart(ch.position)
+                }
+                if (dragging) { ch.consume(); onMove(ch.position) }
+            }
+        }
+    }
+}
+
+/** True when both paths are on the same drive (or the same network share root). */
+fun sameVolume(a: String, b: String): Boolean {
+    val ra = runCatching { java.nio.file.Paths.get(a).root?.toString() }.getOrNull() ?: return false
+    val rb = runCatching { java.nio.file.Paths.get(b).root?.toString() }.getOrNull() ?: return false
+    return ra.equals(rb, ignoreCase = true)
+}
+
+/** Ctrl / Shift as held right now, so a drag can switch between copy and move. */
+object DragKeys {
+    @Volatile var ctrl = false
+    @Volatile var shift = false
+    private var installed = false
+    fun install() {
+        if (installed) return
+        installed = true
+        java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher { e ->
+            if (e.id == java.awt.event.KeyEvent.KEY_PRESSED || e.id == java.awt.event.KeyEvent.KEY_RELEASED) {
+                ctrl = e.isControlDown; shift = e.isShiftDown
+            }
+            false
+        }
+    }
+}
+
+/** The folder row under the pointer while files are dragged. */
+fun AppState.fileDropTarget(): String? {
+    val d = fileDrag ?: return null
+    return folderDropRects.entries.firstOrNull { it.value.contains(d.pos) }?.key
+}
+
+/** Highlights the folder row files would drop into, and a chip beside the pointer saying copy or move. */
+@Composable
+fun FileDragOverlay(s: AppState) {
+    val d = s.fileDrag ?: return
+    val target = s.fileDropTarget()
+    val p = LocalPalette.current
+    val density = LocalDensity.current
+    val rect = target?.let { s.folderDropRects[it] }
+    val zone = if (target == null && d.splitsPane) splitZoneAt(d.pos, s.paneAreaRect) else null
+    if (zone != null) SplitPreview(zone, s.paneAreaRect)
+    if (rect != null) with(density) {
+        Box(
+            Modifier.offset { IntOffset(rect.left.roundToInt(), rect.top.roundToInt()) }
+                .size(rect.width.toDp(), rect.height.toDp())
+                .background(p.accent.copy(alpha = 0.16f), RoundedCornerShape(6.dp))
+                .border(1.5.dp, p.accent, RoundedCornerShape(6.dp))
+        )
+    }
+    val mv = target?.let { d.movesInto(it) } ?: d.move
+    val verb = if (S.zh) (if (mv) "移動" else "複製") else (if (mv) "Move" else "Copy")
+    val label = (if (d.paths.size == 1) java.io.File(d.paths[0]).name else (if (S.zh) "${d.paths.size} 個項目" else "${d.paths.size} items")) +
+        (if (zone != null) "  →  ${if (zone.arrangement == PaneArrangement.Vertical) S.splitVertical else S.splitHorizontal}" else "") +
+        (if (target != null) "  →  $verb ${if (S.zh) "到" else "to"} ${java.io.File(target).name.ifEmpty { target }}" else "")
+    Box(
+        Modifier.offset { IntOffset(d.pos.x.roundToInt() + 12, d.pos.y.roundToInt() + 12) }
+            .background(p.flyout, RoundedCornerShape(6.dp)).border(1.dp, p.controlStroke, RoundedCornerShape(6.dp))
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+    ) { T(label, size = 12.sp) }
 }
 
 /** Which half of the file area a dropped tab takes. */
@@ -123,6 +256,10 @@ fun AppState.dropTabIntoPanes(dragged: Tab, zone: SplitZone) {
         val i = tabs.indexOf(dragged)
         if (rest != null) tabs[i] = Tab(rest) else tabs.removeAt(i)
     }
+    mergeIntoPanes(target, moving, zone)
+}
+
+private fun AppState.mergeIntoPanes(target: Tab, moving: TabState, zone: SplitZone) {
     val existing = target.right
     val (first, second, pushedOut) = when {
         existing == null -> if (zone.first) Triple(moving, target.left, null) else Triple(target.left, moving, null)
@@ -144,34 +281,39 @@ fun TabDragOverlay(s: AppState) {
     val d = s.tabDrag ?: return
     val p = LocalPalette.current
     val density = LocalDensity.current
-    val zone = splitZoneAt(d.pos, s.paneAreaRect)
-    if (zone != null) {
-        val r = zone.previewRect(s.paneAreaRect)
-        with(density) {
-            Box(
-                Modifier.offset { IntOffset(r.left.roundToInt(), r.top.roundToInt()) }
-                    .size(r.width.toDp(), r.height.toDp()).padding(4.dp)
-                    .background(p.accent.copy(alpha = 0.18f), RoundedCornerShape(8.dp))
-                    .border(2.dp, p.accent, RoundedCornerShape(8.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Row(
-                    Modifier.background(p.flyout, RoundedCornerShape(6.dp)).border(1.dp, p.controlStroke, RoundedCornerShape(6.dp))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val vertical = zone.arrangement == PaneArrangement.Vertical
-                    Icon(if (vertical) Icons.Outlined.VerticalSplit else Icons.Outlined.HorizontalSplit, null, Modifier.size(16.dp), tint = p.accent)
-                    Spacer(Modifier.width(8.dp))
-                    T(if (vertical) S.splitVertical else S.splitHorizontal, size = 13.sp)
-                }
-            }
-        }
-    }
+    splitZoneAt(d.pos, s.paneAreaRect)?.let { SplitPreview(it, s.paneAreaRect) }
     // The dragged tab follows the pointer.
     Box(
         Modifier.offset { IntOffset(d.pos.x.roundToInt() + 12, d.pos.y.roundToInt() + 12) }
             .background(p.tabSelected, RoundedCornerShape(6.dp)).border(1.dp, p.controlStroke, RoundedCornerShape(6.dp))
             .padding(horizontal = 10.dp, vertical = 6.dp)
     ) { T(d.title, size = 12.sp) }
+}
+
+/** The tinted half of [area] a pane dropped in [zone] will fill, with its label. */
+@Composable
+fun SplitPreview(zone: SplitZone, area: Rect) {
+    val p = LocalPalette.current
+    val density = LocalDensity.current
+    val r = zone.previewRect(area)
+    with(density) {
+        Box(
+            Modifier.offset { IntOffset(r.left.roundToInt(), r.top.roundToInt()) }
+                .size(r.width.toDp(), r.height.toDp()).padding(4.dp)
+                .background(p.accent.copy(alpha = 0.18f), RoundedCornerShape(8.dp))
+                .border(2.dp, p.accent, RoundedCornerShape(8.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(
+                Modifier.background(p.flyout, RoundedCornerShape(6.dp)).border(1.dp, p.controlStroke, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val vertical = zone.arrangement == PaneArrangement.Vertical
+                Icon(if (vertical) Icons.Outlined.VerticalSplit else Icons.Outlined.HorizontalSplit, null, Modifier.size(16.dp), tint = p.accent)
+                Spacer(Modifier.width(8.dp))
+                T(if (vertical) S.splitVertical else S.splitHorizontal, size = 13.sp)
+            }
+        }
+    }
 }

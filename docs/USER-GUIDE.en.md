@@ -55,6 +55,8 @@ Use Layout to choose Details, List, Cards, or Grid. Adjust Details columns as ne
 | `Ctrl+Shift+2` | List |
 | `Ctrl+Shift+3` | Cards |
 | `Ctrl+Shift+4` | Grid |
+| `Ctrl+Shift+5` | Columns |
+| `Ctrl+Shift+6` | Gallery |
 
 Select a file and use the preview command from its menu. Available previews depend on the format and installed Windows preview handlers. Thumbnails can be toggled in Settings. Press `Ctrl+Shift+M` for metadata editing; writable fields depend on the file type.
 

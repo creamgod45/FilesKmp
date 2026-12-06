@@ -179,6 +179,8 @@ object TbCommands {
         TbCmd("LayoutList", "清單", "List", TbCategory.Layout, Icons.Outlined.ViewList, hotkey = "Ctrl+Shift+2", toggled = { it.layout == LayoutMode.List }, run = { it.layout = LayoutMode.List }),
         TbCmd("LayoutCards", "卡片", "Cards", TbCategory.Layout, Icons.Outlined.ViewAgenda, hotkey = "Ctrl+Shift+3", toggled = { it.layout == LayoutMode.Cards }, run = { it.layout = LayoutMode.Cards }),
         TbCmd("LayoutGrid", "圖示", "Grid", TbCategory.Layout, Icons.Outlined.GridView, hotkey = "Ctrl+Shift+4", toggled = { it.layout == LayoutMode.Grid }, run = { it.layout = LayoutMode.Grid }),
+        TbCmd("LayoutColumns", "直欄", "Columns", TbCategory.Layout, Icons.Outlined.ViewColumn, hotkey = "Ctrl+Shift+5", toggled = { it.layout == LayoutMode.Columns }, run = { it.layout = LayoutMode.Columns }),
+        TbCmd("LayoutGallery", "圖庫", "Gallery", TbCategory.Layout, Icons.Outlined.ViewCarousel, hotkey = "Ctrl+Shift+6", toggled = { it.layout == LayoutMode.Gallery }, run = { it.layout = LayoutMode.Gallery }),
         TbCmd("LayoutIncreaseSize", "放大", "Increase size", TbCategory.Layout, Icons.Outlined.ZoomIn, hotkey = "Ctrl++", run = { it.gridLarger() }),
         TbCmd("LayoutDecreaseSize", "縮小", "Decrease size", TbCategory.Layout, Icons.Outlined.ZoomOut, hotkey = "Ctrl+-", run = { it.gridSmaller() }),
         // 視窗

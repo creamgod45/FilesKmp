@@ -194,7 +194,10 @@ fun rememberThumbnail(item: FileItem, px: Int, enabled: Boolean): ImageBitmap? {
     if (!enabled || !Thumbnails.supports(item)) return null
     val initial = remember(item.path, item.modified, px) { Thumbnails.cached(item, px) }
     val state = produceState(initial, item.path, item.modified, item.size, px) {
-        if (value == null) value = Thumbnails.get(item, px)
+        // The state outlives a change of item (a single big preview): drop the old picture first.
+        val ready = Thumbnails.cached(item, px)
+        value = ready
+        if (ready == null) value = Thumbnails.get(item, px)
     }
     return state.value
 }

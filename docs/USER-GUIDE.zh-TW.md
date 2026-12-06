@@ -55,6 +55,8 @@
 | `Ctrl+Shift+2` | 清單 |
 | `Ctrl+Shift+3` | 卡片 |
 | `Ctrl+Shift+4` | 圖示 |
+| `Ctrl+Shift+5` | 直欄 |
+| `Ctrl+Shift+6` | 圖庫 |
 
 選取檔案後從選單使用快速預覽；可預覽的內容取決於檔案格式及 Windows 預覽處理常式。縮圖可在設定中開關。中繼資料編輯用 `Ctrl+Shift+M` 開啟；可寫入的欄位依檔案種類而異。
 

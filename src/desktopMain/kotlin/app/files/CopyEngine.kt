@@ -29,6 +29,8 @@ class CopyJob(val id: Int, val kind: OpKind, val sources: List<String>, val dest
     val totalFiles = AtomicLong(0)
     val doneFiles = AtomicLong(0)
     @Volatile var currentFile: String = ""
+    /** True while the folders are still being read to count files and bytes. */
+    @Volatile var scanning = true
     val cancelled = AtomicBoolean(false)
     var startedAt = 0L
     var finishedAt = 0L
@@ -39,6 +41,9 @@ class CopyJob(val id: Int, val kind: OpKind, val sources: List<String>, val dest
     var uiTotal by mutableStateOf(0L)
     var uiSpeed by mutableStateOf(0.0)
     var uiFile by mutableStateOf("")
+    var uiScanning by mutableStateOf(true)
+    var uiDoneFiles by mutableStateOf(0L)
+    var uiTotalFiles by mutableStateOf(0L)
 
     val title: String
         get() = "${if (kind == OpKind.Copy) "Copying" else "Moving"} ${sources.size} item${if (sources.size == 1) "" else "s"} to ${Fs.displayName(destDir)}"
@@ -149,7 +154,10 @@ object CopyEngine {
 
     private fun tick() {
         for (job in jobs.toList()) {
-            if (job.state != JobState.Running && job.uiDone == job.doneBytes.get()) continue
+            if (job.state != JobState.Running && job.uiDone == job.doneBytes.get() && job.uiDoneFiles == job.doneFiles.get() && job.uiScanning == job.scanning) continue
+            job.uiScanning = job.scanning
+            job.uiDoneFiles = job.doneFiles.get()
+            job.uiTotalFiles = job.totalFiles.get()
             job.uiDone = job.doneBytes.get()
             job.uiTotal = job.totalBytes.get()
             job.uiFile = job.currentFile
@@ -194,11 +202,14 @@ object CopyEngine {
                 override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult = FileVisitResult.CONTINUE
             })
         }
+        job.totalFiles.addAndGet(sameDeviceMoves.size.toLong())
+        job.scanning = false
         // Moves inside one drive are just renames.
         for ((src, dst) in sameDeviceMoves) {
             if (job.cancelled.get()) return
             job.currentFile = src.fileName.toString()
             Files.move(src, dst)
+            job.doneFiles.incrementAndGet()
         }
         for (item in plan) {
             if (job.cancelled.get()) return
