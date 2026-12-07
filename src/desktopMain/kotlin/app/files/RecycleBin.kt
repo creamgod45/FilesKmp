@@ -114,8 +114,10 @@ object RecycleBin {
     }
 
     /** Deletes chosen items from the bin for good (data and record). */
-    fun purge(dataPaths: Collection<String>) {
+    fun purge(dataPaths: Collection<String>, progress: (Int) -> Unit = {}) {
+        var i = 0
         for (p in dataPaths) {
+            progress(i++)
             val e = entries[p] ?: continue
             File(e.dataPath).deleteRecursively()
             File(e.infoPath).delete()

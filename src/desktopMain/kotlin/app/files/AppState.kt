@@ -16,8 +16,14 @@ import kotlin.time.Duration.Companion.minutes
 enum class SortBy(val label: String) { Name("Name"), DateModified("Date modified"), DateCreated("Date created"), Size("Size"), Type("Type");
     val text: String get() = when (this) { Name -> S.name; DateModified -> S.dateModified; DateCreated -> S.dateCreated; Size -> S.size; Type -> S.type }
 }
-enum class LayoutMode(val label: String) { Details("Details"), List("List"), Cards("Cards"), Grid("Grid");
-    val text: String get() = when (this) { Details -> S.details; List -> S.list; Cards -> S.cards; Grid -> S.grid }
+/** One long job's card in the File operations center: [fraction] null = length unknown. */
+class OpTask(val title: String) {
+    var detail by mutableStateOf("")
+    var fraction by mutableStateOf<Float?>(null)
+}
+
+enum class LayoutMode(val label: String) { Details("Details"), List("List"), Cards("Cards"), Grid("Grid"), Columns("Columns"), Gallery("Gallery");
+    val text: String get() = when (this) { Details -> S.details; List -> S.list; Cards -> S.cards; Grid -> S.grid; Columns -> S.columns; Gallery -> S.gallery }
 }
 
 const val HOME = "::home"
@@ -227,6 +233,9 @@ class AppState(val scope: CoroutineScope) {
     val folderSizing = mutableStateMapOf<String, Boolean>()
     var confirmDeleteAlways by mutableStateOf(Prefs.bool("confirmDelete", true))   // FoldersSettingsService:130
     var openFoldersInNewTab by mutableStateOf(Prefs.bool("openFoldersInNewTab", false)) // FoldersSettingsService:100
+    // Dragging files: hold this long before a move counts as a drag, and (optionally) only while Alt is held.
+    var dragDelayMs by mutableStateOf(Prefs.str("dragDelayMs", "150").toIntOrNull() ?: 150)
+    var dragNeedsAlt by mutableStateOf(Prefs.bool("dragNeedsAlt", false))
     var continueSession by mutableStateOf(Prefs.bool("continueSession", true))    // GeneralSettingsService:28
     var showQuickAccessWidget by mutableStateOf(Prefs.bool("w.quickAccess", true))
     var showDrivesWidget by mutableStateOf(Prefs.bool("w.drives", true))
@@ -296,6 +305,26 @@ class AppState(val scope: CoroutineScope) {
         FlowStore.reload()
         // Sidebar extras, each in the background with its own time limit.
         scope.launch(Dispatchers.IO) { val c = Fs.cloudDrives(); withContext(Dispatchers.Main) { cloud = c } }
+        // Drives plugged in or removed while the app runs: the sidebar and Home follow without a restart.
+        scope.launch(Dispatchers.IO) {
+            var known = java.io.File.listRoots().map { it.path }
+            while (isActive) {
+                delay(1500)
+                val now = runCatching { java.io.File.listRoots().map { it.path } }.getOrNull() ?: continue
+                if (now == known) continue
+                val gone = known - now.toSet()
+                known = now
+                val fresh = Fs.drives()
+                withContext(Dispatchers.Main) {
+                    drives = fresh; drivesLoaded = true
+                    // A removed drive's expanded folders go with it.
+                    gone.forEach { r ->
+                        treeExpanded.keys.filter { it.startsWith(r, ignoreCase = true) }.forEach { treeExpanded.remove(it) }
+                        treeChildren.keys.filter { it.startsWith(r, ignoreCase = true) }.forEach { treeChildren.remove(it) }
+                    }
+                }
+            }
+        }
         scope.launch(Dispatchers.IO) {
             val w = Fs.wslDistros(); withContext(Dispatchers.Main) { wsl = w }
             val icons = Fs.wslIconFiles().filterKeys { it in w }.mapNotNull { (name, file) ->
@@ -347,7 +376,7 @@ class AppState(val scope: CoroutineScope) {
     private fun settingsSnapshot(): Map<String, Any?> = mapOf(
         "theme" to theme, "layout" to layout, "sortBy" to sortBy, "sortAscending" to sortAscending,
         "showHidden" to showHidden, "showSystem" to showSystem, "trackStorage" to trackStorage, "showExtensions" to showExtensions, "showCheckboxes" to showCheckboxes, "showThumbnails" to showThumbnails,
-        "confirmDelete" to confirmDeleteAlways, "openFoldersInNewTab" to openFoldersInNewTab, "continueSession" to continueSession,
+        "confirmDelete" to confirmDeleteAlways, "openFoldersInNewTab" to openFoldersInNewTab, "dragDelayMs" to dragDelayMs, "dragNeedsAlt" to dragNeedsAlt, "continueSession" to continueSession,
         "w.quickAccess" to showQuickAccessWidget, "w.drives" to showDrivesWidget, "w.network" to showNetworkWidget,
         "w.tags" to showTagsWidget, "w.recent" to showRecentWidget, "w.storage" to showStorageWidget, "showToolbar" to showToolbar, "cardShadow" to cardShadow,
         "searchRegex" to searchRegex, "searchCase" to searchCase, "indexRoots" to indexRoots.joinToString(SEP),
@@ -748,12 +777,24 @@ class AppState(val scope: CoroutineScope) {
         }
     }
 
+    /** Long jobs with a card in the File operations center (deleting, emptying the bin); copies and moves use CopyEngine. */
+    val opTasks = mutableStateListOf<OpTask>()
+
+    /** Shows a progress card while [block] runs; the center opens at once, or only if the job is still going after a moment. */
+    fun runTask(title: String, openNow: Boolean, block: suspend (OpTask) -> Unit) {
+        val task = OpTask(title)
+        opTasks.add(0, task)
+        if (openNow) statusCenterOpen = true else scope.launch { delay(700); if (task in opTasks) statusCenterOpen = true }
+        scope.launch { try { block(task) } finally { opTasks.remove(task) } }
+    }
+
     /** 清空資源回收筒 (after the confirmation dialog). */
     fun emptyRecycleBin() {
         confirmEmptyRecycle = false
         if (emptyingRecycle) return
         emptyingRecycle = true
-        scope.launch {
+        runTask(if (S.zh) "正在清空資源回收筒" else "Emptying the Recycle Bin", openNow = true) { task ->
+            task.detail = if (S.zh) "Windows 正在處理所有磁碟機的資源回收筒…" else "Windows is clearing the bin on every drive…"
             val ok = withContext(Dispatchers.IO) { RecycleBin.empty() }
             emptyingRecycle = false
             if (!ok) toast = if (S.zh) "無法清空資源回收筒" else "Couldn't empty the Recycle Bin"
@@ -1319,15 +1360,24 @@ class AppState(val scope: CoroutineScope) {
         if (paths.isEmpty()) return
         val t = tab
         if (t.isRecycleBin) {
-            statusCenterOpen = true
-            deleteBusy = S.deleting(0)
-            scope.launch { withContext(Dispatchers.IO) { RecycleBin.purge(paths) }; deleteBusy = null; reloadRecyclePanes() }
+            runTask(if (S.zh) "正在永久刪除" else "Deleting for good", openNow = true) { task ->
+                withContext(Dispatchers.IO) {
+                    RecycleBin.purge(paths) { i -> task.fraction = i.toFloat() / paths.size; task.detail = "$i / ${paths.size}" }
+                }
+                reloadRecyclePanes()
+            }
             return
         }
         // Permanent: always the inside-out delete (SafeDelete), which also clears read-only and handles long paths.
         if (permanent) { safeDelete(paths, toRecycleBin = false); return }
-        scope.launch {
-            val failed = withContext(Dispatchers.IO) { paths.filter { p -> !Fs.recycle(listOf(p)) && File(p).exists() } }
+        runTask(if (S.zh) "正在移到資源回收筒" else "Moving to the Recycle Bin", openNow = false) { task ->
+            val failed = withContext(Dispatchers.IO) {
+                paths.filterIndexed { i, p ->
+                    task.detail = Fs.displayName(p)
+                    if (paths.size > 1) task.fraction = i.toFloat() / paths.size
+                    !Fs.recycle(listOf(p)) && File(p).exists()
+                }
+            }
             tagStore.clear(paths.filter { !File(it).exists() })
             refreshRecentIfShown(paths)
             load(t)
@@ -1348,9 +1398,16 @@ class AppState(val scope: CoroutineScope) {
         val t = tab
         statusCenterOpen = true
         deleteBusy = S.deleting(0)
-        scope.launch {
+        val title = if (toRecycleBin) (if (S.zh) "正在移到資源回收筒" else "Moving to the Recycle Bin") else (if (S.zh) "正在刪除" else "Deleting files")
+        runTask(title, openNow = true) { task ->
+            task.detail = if (S.zh) "正在計算項目…" else "Counting items…"
+            val total = withContext(Dispatchers.IO) { SafeDelete.count(paths) }
             val r = withContext(Dispatchers.IO) {
-                SafeDelete.deleteTree(paths, toRecycleBin) { n -> scope.launch(Dispatchers.Main) { if (deleteBusy != null) deleteBusy = S.deleting(n) } }
+                SafeDelete.deleteTree(paths, toRecycleBin) { n ->
+                    task.fraction = if (total > 0) (n.toFloat() / total).coerceAtMost(1f) else null
+                    task.detail = if (S.zh) "已處理 $n / $total 個項目" else "$n of $total items"
+                    deleteBusy = S.deleting(n)
+                }
             }
             deleteBusy = null
             tagStore.clear(paths.filter { !File(it).exists() })

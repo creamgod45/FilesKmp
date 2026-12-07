@@ -45,13 +45,32 @@ object SafeDelete {
     private const val MAX_IN_USE_LOOKUPS = 10
     private val lookups = ThreadLocal.withInitial { 0 }
 
+    /** How many files and folders [paths] hold (each path itself included), for a real progress bar. */
+    fun count(paths: List<String>): Int {
+        var n = 0
+        for (p in paths) {
+            n++
+            if (!File(p).isDirectory) continue
+            val stack = ArrayDeque<String>().apply { add(p) }
+            while (stack.isNotEmpty()) {
+                val d = stack.removeLast()
+                val ok = FastDir.forEach(d) { e ->
+                    n++
+                    if (e.isDir && !e.isReparse) stack.add(if (d.endsWith("\\")) d + e.name else d + "\\" + e.name)
+                }
+                if (!ok && !FastDir.available) File(d).listFiles()?.forEach { n++; if (it.isDirectory) stack.add(it.path) }
+            }
+        }
+        return n
+    }
+
     fun deleteTree(paths: List<String>, toRecycleBin: Boolean, cancelled: () -> Boolean = { false }, progress: (Int) -> Unit = {}): Result {
         lookups.set(0)
         var removed = 0
         val failures = ArrayList<Failure>()
         fun file(p: String) {
             val err = deleteFile(p, toRecycleBin)
-            if (err == null) { removed++; if (removed % 200 == 0) progress(removed) } else failures += Failure(p, err)
+            if (err == null) { removed++; if (removed % 50 == 0) progress(removed) } else failures += Failure(p, err)
         }
         fun dir(root: String) {
             // Iterative post-order: children before their folder.

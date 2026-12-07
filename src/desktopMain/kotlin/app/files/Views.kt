@@ -306,6 +306,8 @@ fun FolderView(s: AppState, t: TabState, items: List<FileItem>) {
                 LayoutMode.List -> ListLayout(s, t, items)
                 LayoutMode.Cards -> CardsLayout(s, t, items)
                 LayoutMode.Grid -> GridLayout(s, t, items)
+                LayoutMode.Columns -> ColumnsLayout(s, t, items)
+                LayoutMode.Gallery -> GalleryLayout(s, t, items)
             }
         }
     }
@@ -399,7 +401,7 @@ fun itemMenu(s: AppState, item: FileItem): List<MenuEntry> {
 
 /** Shared selection + open + menu behaviour for one item. */
 @Composable
-fun ItemBox(s: AppState, t: TabState, item: FileItem, items: List<FileItem>, modifier: Modifier, content: @Composable BoxScope.(selected: Boolean) -> Unit) {
+fun ItemBox(s: AppState, t: TabState, item: FileItem, items: List<FileItem>, modifier: Modifier, onDouble: (() -> Unit)? = null, content: @Composable BoxScope.(selected: Boolean) -> Unit) {
     val p = LocalPalette.current
     val selected = item.path in t.selection
     val cut = s.clipboard?.let { it.cut && item.path in it.paths } == true
@@ -411,29 +413,22 @@ fun ItemBox(s: AppState, t: TabState, item: FileItem, items: List<FileItem>, mod
         modifier
             .onGloballyPositioned { rowCoords = it }
             .hoverable(hoverSrc)
-            .pointerInput(item.path) {
-                detectDragGestures(
-                    onDragStart = { offset ->
-                        val paths = if (item.path in t.selection) t.selection.toList() else listOf(item.path)
-                        val isCut = s.clipboard?.let { it.cut && paths.all(it.paths::contains) } == true
-                        s.fileDrag = FileDrag(paths).also { d -> d.pos = rowCoords?.localToRoot(offset) ?: offset; d.move = isCut }
-                    },
-                    onDrag = { change, _ ->
-                        change.consume()
-                        s.fileDrag?.let { d -> d.pos = rowCoords?.localToRoot(change.position) ?: change.position }
-                    },
-                    onDragEnd = {
-                        val d = s.fileDrag
-                        s.fileDrag = null
-                        d?.let { drag -> s.folderDropRects.entries.firstOrNull { it.value.contains(drag.pos) }?.key?.let { s.dropFiles(drag.paths, it, drag.move) } }
-                    },
-                    onDragCancel = { s.fileDrag = null },
-                )
-            }
+            .fileDragSource(
+                s,
+                item.path,
+                onStart = { offset ->
+                    val paths = if (item.path in t.selection) t.selection.toList() else listOf(item.path)
+                    val isCut = s.clipboard?.let { it.cut && paths.all(it.paths::contains) } == true
+                    DragKeys.install()
+                    s.fileDrag = FileDrag(paths).also { d -> d.pos = rowCoords?.localToRoot(offset) ?: offset; d.move = isCut }
+                },
+                onMove = { pos -> s.fileDrag?.let { d -> d.pos = rowCoords?.localToRoot(pos) ?: pos } },
+                onEnd = { s.finishFileDrag() },
+            )
             .contextMenu(onOpen = { s.activate(t); if (item.path !in t.selection) { t.selection = setOf(item.path); t.anchor = item.path } }) { itemMenu(s, item) }
             .itemPointer(
                 onPress = { ctrl, shift -> s.activate(t); s.click(item, ctrl, shift, items) },
-                onDouble = { if (item.isDir) s.openFolder(item.path) else Fs.open(item.path) },
+                onDouble = onDouble ?: { if (item.isDir) s.openFolder(item.path) else Fs.open(item.path) },
             )
     ) {
         Hover(Modifier.matchParentSize(), selected = selected, selectedColor = p.selected) {}

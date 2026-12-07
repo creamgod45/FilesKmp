@@ -126,6 +126,8 @@ fun SettingsPage(s: AppState) {
                             ToggleCard(S.calcFolderSizes, s.calculateFolderSizes) { s.calculateFolderSizes = it }
                             ToggleCard(S.showCheckboxes, s.showCheckboxes) { s.showCheckboxes = it }
                             ToggleCard(S.confirmDelete, s.confirmDeleteAlways) { s.confirmDeleteAlways = it }
+                            ChoiceCard(S.dragDelay, listOf(0 to "0 ms", 150 to "150 ms", 300 to "300 ms", 500 to "500 ms"), s.dragDelayMs) { s.dragDelayMs = it }
+                            ToggleCard(S.dragNeedsAlt, s.dragNeedsAlt) { s.dragNeedsAlt = it }
                             ShellMenuSettings(s)
                         }
                         SettingsSection.Tags -> TagSettings(s)

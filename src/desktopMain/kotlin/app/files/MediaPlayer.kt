@@ -171,10 +171,18 @@ private fun clock(sec: Double): String {
  * can't be drawn), it shows the poster and hands the file to the default player.
  */
 @Composable
-fun MediaPlayerView(path: String, video: Boolean, poster: androidx.compose.ui.graphics.ImageBitmap?, item: FileItem?, translucent: Boolean, openExternally: () -> Unit) {
+fun MediaPlayerView(
+    path: String, video: Boolean, poster: androidx.compose.ui.graphics.ImageBitmap?, item: FileItem?, translucent: Boolean,
+    /** false: the poster and a play button first; nothing plays (or is even opened) until it is pressed. */
+    autoPlay: Boolean = true,
+    /** true: the sound follows the device (Windows) volume as it is; no volume slider of the app's own. */
+    systemVolume: Boolean = false,
+    openExternally: () -> Unit,
+) {
     val p = LocalPalette.current
     var player by remember(path) { mutableStateOf<MediaEngine.Player?>(null) }
     var failed by remember(path) { mutableStateOf(video && translucent) }
+    var started by remember(path) { mutableStateOf(autoPlay) }
     var pos by remember(path) { mutableStateOf(0.0) }
     var len by remember(path) { mutableStateOf(0.0) }
     var playing by remember(path) { mutableStateOf(false) }
@@ -184,8 +192,8 @@ fun MediaPlayerView(path: String, video: Boolean, poster: androidx.compose.ui.gr
     val canvas = remember(path) { if (video && !translucent) VideoCanvas() else null }
 
     // Open once the surface has a window handle; close when the preview goes away.
-    LaunchedEffect(path) {
-        if (failed) return@LaunchedEffect
+    LaunchedEffect(path, started) {
+        if (failed || !started) return@LaunchedEffect
         val hwnd = if (canvas == null) 0L else {
             var h: Long? = null
             repeat(100) { if (h == null || h == 0L) { if (canvas.isDisplayable) h = WindowCorners.hwnd(canvas); if (h == null || h == 0L) delay(20.milliseconds) } }
@@ -195,7 +203,7 @@ fun MediaPlayerView(path: String, video: Boolean, poster: androidx.compose.ui.gr
         val pl = withContext(Dispatchers.IO) { MediaEngine.open(path, hwnd) }
         if (pl == null) { failed = true; return@LaunchedEffect }
         player = pl
-        withContext(Dispatchers.IO) { pl.volume(vol) }
+        withContext(Dispatchers.IO) { pl.volume(if (systemVolume) 1f else vol) }
         // Follow the position; give up if nothing starts (a format Windows can't play here).
         var waited = 0
         while (true) {
@@ -213,6 +221,12 @@ fun MediaPlayerView(path: String, video: Boolean, poster: androidx.compose.ui.gr
     Column(Modifier.fillMaxSize().padding(12.dp)) {
         Box(Modifier.weight(1f).fillMaxWidth().background(if (video) Color.Black else Color.Transparent, RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
             when {
+                !started && !failed -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (poster != null) Image(poster, null, Modifier.weight(1f, fill = false).fillMaxWidth(), contentScale = ContentScale.Fit)
+                    else if (item != null) FileIcon(item, 120.dp)
+                    Spacer(Modifier.height(10.dp))
+                    DialogButton(tr("Play", "播放"), primary = true) { started = true }
+                }
                 failed -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     if (poster != null) Image(poster, null, Modifier.weight(1f, fill = false).fillMaxWidth(), contentScale = ContentScale.Fit)
                     else if (item != null) FileIcon(item, 120.dp)
@@ -236,7 +250,7 @@ fun MediaPlayerView(path: String, video: Boolean, poster: androidx.compose.ui.gr
                 }
             }
         }
-        if (!failed) Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!failed && started) Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             IconBtn(if (playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, if (playing) tr("Pause", "暫停") else tr("Play", "播放"), {
                 val pl = player ?: return@IconBtn
                 Thread { if (playing) pl.pause() else pl.play() }.start(); playing = !playing
@@ -255,7 +269,7 @@ fun MediaPlayerView(path: String, video: Boolean, poster: androidx.compose.ui.gr
             IconBtn(if (muted || vol == 0f) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp, tr("Mute", "靜音"), {
                 muted = !muted; val pl = player; if (pl != null) Thread { pl.mute(muted) }.start()
             })
-            FluentSlider(vol, { v -> vol = v; muted = false; val pl = player; if (pl != null) Thread { pl.mute(false); pl.volume(v) }.start() }, width = 90.dp,
+            if (!systemVolume) FluentSlider(vol, { v -> vol = v; muted = false; val pl = player; if (pl != null) Thread { pl.mute(false); pl.volume(v) }.start() }, width = 90.dp,
                 onChangeFinished = { Prefs.put(mapOf("mediaVolume" to vol)) })
             IconBtn(Icons.Outlined.OpenInNew, tr("Play in the default app", "以預設應用程式播放"), { openExternally() })
         }

@@ -938,10 +938,11 @@ fun Root(s: AppState, systemDark: Boolean, accent: androidx.compose.ui.graphics.
     val scheme = if (dark) darkColorScheme(surface = palette.flyout) else lightColorScheme(surface = palette.flyout, primary = palette.accent)
     MaterialTheme(colorScheme = scheme) {
         CompositionLocalProvider(LocalPalette provides palette, LocalMenu provides menu, LocalAppState provides s) {
-            Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().mouseNavButtons(s)) {
                 BackdropLayer(s, dark)
                 MainLayout(s)
                 TabDragOverlay(s)
+                FileDragOverlay(s)
                 if (s.statusCenterOpen) {
                     Popup(
                         alignment = Alignment.TopEnd,
@@ -1147,8 +1148,9 @@ fun handleKey(s: AppState, e: KeyEvent): Boolean {
     when {
         ctrl || alt -> return false
         e.key == Key.MoveHome || e.key == Key.MoveEnd -> jumpSelection(s, e.key == Key.MoveEnd, shift)
-        e.key == Key.DirectionLeft && s.layout == LayoutMode.Grid -> moveSelection(s, -1, shift)
-        e.key == Key.DirectionRight && s.layout == LayoutMode.Grid -> moveSelection(s, 1, shift)
+        (e.key == Key.DirectionLeft || e.key == Key.DirectionRight || e.key == Key.DirectionUp || e.key == Key.DirectionDown) && s.layout == LayoutMode.Columns && columnsKey(s, e.key) -> {}
+        e.key == Key.DirectionLeft && (s.layout == LayoutMode.Grid || s.layout == LayoutMode.Gallery) -> moveSelection(s, -1, shift)
+        e.key == Key.DirectionRight && (s.layout == LayoutMode.Grid || s.layout == LayoutMode.Gallery) -> moveSelection(s, 1, shift)
         e.key == Key.Escape -> if (!s.closeTopDialog()) s.clearSelection()
         e.key == Key.DirectionDown || e.key == Key.DirectionUp -> moveSelection(s, if (e.key == Key.DirectionDown) 1 else -1, shift)
         else -> return false

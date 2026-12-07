@@ -382,6 +382,8 @@ fun layoutIcon(l: LayoutMode) = when (l) {
     LayoutMode.List -> Icons.Outlined.ViewList
     LayoutMode.Cards -> Icons.Outlined.ViewAgenda
     LayoutMode.Grid -> Icons.Outlined.GridView
+    LayoutMode.Columns -> Icons.Outlined.ViewColumn
+    LayoutMode.Gallery -> Icons.Outlined.ViewCarousel
 }
 
 @Composable
@@ -473,7 +475,7 @@ fun Sidebar(s: AppState, modifier: Modifier) {
             if (pinnedOpen) items(s.pinned) { f ->
                 SidebarRow(f.name, 1, loc == f.path,
                     menu = { sidebarFolderMenu(s, f.path, tree = false) },
-                    onClick = { s.navigate(f.path) }) { KnownFolderGlyph(knownKindOf(f), M.SIDEBAR_ICON.dp) }
+                    onClick = { s.navigate(f.path) }, dropState = s, dropPath = f.path) { KnownFolderGlyph(knownKindOf(f), M.SIDEBAR_ICON.dp) }
             }
             item { SidebarSection(S.drives, "drives", drivesOpen) { drivesOpen = !drivesOpen } }
             if (drivesOpen) items(s.drives) { d ->
@@ -498,7 +500,7 @@ fun Sidebar(s: AppState, modifier: Modifier) {
                 item { SidebarSection(S.wsl, "wsl", wslOpen) { wslOpen = !wslOpen } }
                 if (wslOpen) items(s.wsl) { d ->
                     val path = "\\\\wsl.localhost\\$d"
-                    SidebarRow(d, 1, loc == path, menu = { sidebarFolderMenu(s, path, tree = false) }, onClick = { s.navigate(path) }) {
+                    SidebarRow(d, 1, loc == path, menu = { sidebarFolderMenu(s, path, tree = false) }, onClick = { s.navigate(path) }, dropState = s, dropPath = path) {
                         WslGlyph(d, s.wslIcons[d], M.SIDEBAR_ICON.dp)
                     }
                 }
@@ -592,7 +594,20 @@ fun SidebarRow(
     val p = LocalPalette.current
     val m = Modifier.fillMaxWidth().height(M.SIDEBAR_ROW.dp).padding(vertical = 2.dp)
     val positioned = if (dropPath != null && dropState != null) m.onGloballyPositioned { dropState.folderDropRects[dropPath] = it.boundsInRoot() } else m
-    Box(if (menu != null) positioned.contextMenu(entries = menu) else positioned) {
+    if (dropPath != null && dropState != null) DisposableEffect(dropPath) { onDispose { dropState.folderDropRects.remove(dropPath) } }
+    var rowCoords by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
+    // A folder row can be dragged: onto another row to copy / move it, onto the file area to open it in a split pane.
+    val draggable = if (dropPath != null && dropState != null) positioned.onGloballyPositioned { rowCoords = it }.fileDragSource(
+        dropState,
+        dropPath,
+        onStart = { o ->
+            DragKeys.install()
+            dropState.fileDrag = FileDrag(listOf(dropPath)).also { d -> d.pos = rowCoords?.localToRoot(o) ?: o }
+        },
+        onMove = { pos -> dropState.fileDrag?.let { d -> d.pos = rowCoords?.localToRoot(pos) ?: pos } },
+        onEnd = { dropState.finishFileDrag() },
+    ) else positioned
+    Box(if (menu != null) draggable.contextMenu(entries = menu) else draggable) {
         Hover(Modifier.fillMaxSize(), onClick = onClick, selected = selected, selectedColor = p.hover) {
             Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.width(M.SIDEBAR_INDICATOR_W.dp).height(M.SIDEBAR_INDICATOR_H.dp).clip(RoundedCornerShape(2.dp)).background(if (selected) p.accent else Color.Transparent))
@@ -697,17 +712,18 @@ fun StatusCenter(s: AppState) {
         T("One task per disk at a time; tasks on different disks run together.", Modifier.padding(top = 2.dp, bottom = 8.dp), size = 12.sp, color = p.textSecondary, maxLines = 2)
         // A running (or finished, not yet closed) shortcut, above the file operations.
         s.flowRun?.let { r -> FlowRunCard(s, r); Spacer(Modifier.height(8.dp)) }
-        if (CopyEngine.jobs.isEmpty() && s.flowRun == null && s.deleteBusy == null) {
+        if (CopyEngine.jobs.isEmpty() && s.flowRun == null && s.opTasks.isEmpty()) {
             T("No file operations yet", Modifier.padding(vertical = 16.dp), color = p.textSecondary)
         }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (s.deleteBusy != null) item(key = "delete-progress") {
+            items(s.opTasks, key = { System.identityHashCode(it) }) { task ->
                 Column(Modifier.fillMaxWidth().background(p.control, RoundedCornerShape(6.dp)).border(1.dp, p.controlStroke, RoundedCornerShape(6.dp)).padding(10.dp)) {
-                    T(if (S.zh) "正在刪除" else "Deleting files", size = 13.sp, weight = FontWeight.SemiBold)
+                    T(task.title, size = 13.sp, weight = FontWeight.SemiBold)
                     Spacer(Modifier.height(6.dp))
-                    ProgressBar(0f, Modifier.fillMaxWidth(), color = p.accent)
+                    val f = task.fraction
+                    if (f == null) BusyBar(Modifier.fillMaxWidth()) else ProgressBar(f, Modifier.fillMaxWidth(), color = p.accent)
                     Spacer(Modifier.height(6.dp))
-                    T(s.deleteBusy ?: "", size = 12.sp, color = p.textSecondary)
+                    T(task.detail, size = 12.sp, color = p.textSecondary, maxLines = 1)
                 }
             }
             items(CopyEngine.jobs, key = { it.id }) { job -> JobCard(job) }
@@ -718,7 +734,9 @@ fun StatusCenter(s: AppState) {
 @Composable
 fun JobCard(job: CopyJob) {
     val p = LocalPalette.current
-    val frac = if (job.uiTotal > 0) job.uiDone.toFloat() / job.uiTotal else if (job.state == JobState.Done) 1f else 0f
+    val frac = if (job.uiTotal > 0) job.uiDone.toFloat() / job.uiTotal
+        else if (job.uiTotalFiles > 0 && !job.uiScanning) job.uiDoneFiles.toFloat() / job.uiTotalFiles
+        else if (job.state == JobState.Done) 1f else 0f
     Column(Modifier.fillMaxWidth().background(p.control, RoundedCornerShape(6.dp)).border(1.dp, p.controlStroke, RoundedCornerShape(6.dp)).padding(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(if (job.kind == OpKind.Copy) Icons.Outlined.ContentCopy else Icons.Outlined.DriveFileMove, null, Modifier.size(16.dp), tint = p.text)
@@ -729,11 +747,13 @@ fun JobCard(job: CopyJob) {
             }
         }
         Spacer(Modifier.height(6.dp))
-        ProgressBar(frac, Modifier.fillMaxWidth(), color = when (job.state) { JobState.Failed -> p.danger; JobState.Cancelled -> p.textTertiary; else -> p.accent })
+        if (job.state == JobState.Running && job.uiScanning) BusyBar(Modifier.fillMaxWidth())
+        else ProgressBar(frac, Modifier.fillMaxWidth(), color = when (job.state) { JobState.Failed -> p.danger; JobState.Cancelled -> p.textTertiary; else -> p.accent })
         Spacer(Modifier.height(6.dp))
         val status = when (job.state) {
             JobState.Queued -> "Waiting for the disk to be free"
-            JobState.Running -> "${Fs.sizeText(job.uiDone)} of ${Fs.sizeText(job.uiTotal)} · ${Fs.sizeText(job.uiSpeed.toLong())}/s"
+            JobState.Running -> if (job.uiScanning) "Scanning folders… ${job.uiTotalFiles} files, ${Fs.sizeText(job.uiTotal)}"
+                else "${job.uiDoneFiles} of ${job.uiTotalFiles} files · ${Fs.sizeText(job.uiDone)} of ${Fs.sizeText(job.uiTotal)} · ${Fs.sizeText(job.uiSpeed.toLong())}/s"
             JobState.Done -> "Done · ${Fs.sizeText(job.uiTotal)} at ${Fs.sizeText(job.uiSpeed.toLong())}/s"
             JobState.Failed -> "Failed: ${job.error}"
             JobState.Cancelled -> "Cancelled"
