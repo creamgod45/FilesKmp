@@ -87,7 +87,7 @@ fun playScript(script: File, folder: File) = runBlocking {
                     scene.sendKeyEvent(KeyEvent(Key.Unknown, KeyEventType.Unknown, codePoint = c.code, nativeEvent = e)); frame(); frame()
                 }
                 "key" -> {
-                    val parts = rest.split('+'); val key = when (parts.last()) { "Enter" -> Key.Enter; "Escape" -> Key.Escape; "Down" -> Key.DirectionDown; "Z" -> Key.Z; "A" -> Key.A; "Space" -> Key.Spacebar; else -> error("key $rest") }
+                    val parts = rest.split('+'); val key = when (parts.last()) { "Enter" -> Key.Enter; "Escape" -> Key.Escape; "Down" -> Key.DirectionDown; "Z" -> Key.Z; "A" -> Key.A; "Space" -> Key.Spacebar; "H" -> Key.H; else -> error("key $rest") }
                     for (type in listOf(KeyEventType.KeyDown, KeyEventType.KeyUp)) { val e = KeyEvent(key, type, isCtrlPressed = "Ctrl" in parts, isShiftPressed = "Shift" in parts); if (!handleKey(s, e)) scene.sendKeyEvent(e); frame() }
                 }
                 "wait" -> wait(num[0].toInt())
@@ -101,7 +101,8 @@ fun playScript(script: File, folder: File) = runBlocking {
                 "close" -> while (s.closeTopDialog()) Unit
                 "share" -> s.shareFor = File(folder, rest).absolutePath
                 "quicklook" -> s.quickLook = File(s.tab.location, rest).path
-                "steps" -> println("steps: " + s.flowDrafts.values.lastOrNull()?.steps?.map { it.action } + " undo-able draft=" + s.flowDrafts.size)
+                "tree" -> s.toggleTree(File(folder, rest).canonicalPath)
+                "steps" -> println("tree: " + s.treeChildren.mapValues { e -> e.value.map { File(it).name } } + " " + "steps: " + s.flowDrafts.values.lastOrNull()?.steps?.map { it.action } + " undo-able draft=" + s.flowDrafts.size)
                 "shot" -> { withTimeoutOrNull(8_000) { while (s.tab.loading || Thumbnails.busy()) frame() }; wait(500)
                     val f = File(rest).apply { absoluteFile.parentFile.mkdirs() }; f.writeBytes(scene.render(System.nanoTime() - begin).encodeToData(EncodedImageFormat.PNG)!!.bytes); println("saved $f") }
                 "rec" -> { frames.deleteRecursively(); frames.mkdirs(); n = 0; recording = true }

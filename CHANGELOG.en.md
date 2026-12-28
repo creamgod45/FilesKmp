@@ -4,6 +4,12 @@
 
 Released entries are based on local Git tags and commit history. Dates are the corresponding commit dates. Unreleased changes are not necessarily available for download. The default build version is `appVersion` in `build.gradle.kts`.
 
+## [1.5.1] — 2026-12-28
+
+### Fixed
+
+- Columns layout: switching hidden or system items on or off now updates every open column, not only the first, and the folders expanded in the sidebar.
+
 ## [1.5.0] — 2026-12-28
 
 ### Added

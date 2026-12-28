@@ -114,7 +114,9 @@ fun ColumnsLayout(s: AppState, t: TabState, items: List<FileItem>) {
         ColumnPane(s, t, items, onPath, (widths[0] ?: DefaultColumnWidth).dp, { widths[0] = it }, { blank(0, items) })
         chain.forEachIndexed { i, dir ->
             key(dir) {
-                val list by produceState<List<FileItem>?>(null, dir, t.raw) { value = withContext(Dispatchers.IO) { listColumn(s, dir) } }
+                // Everything in the folder; what is hidden is left out below, so switching it on or off reaches every open column at once.
+                val all by produceState<List<FileItem>?>(null, dir, t.raw) { value = withContext(Dispatchers.IO) { runCatching { Fs.list(dir).sortedWith(columnSort) }.getOrDefault(emptyList()) } }
+                val list = remember(all, s.showHidden, s.showSystem) { all?.filter { s.isShown(it) } }
                 val k = i + 1
                 list?.let { l -> ColumnPane(s, t, l, onPath, (widths[k] ?: DefaultColumnWidth).dp, { widths[k] = it }, { blank(k, l) }) }
                     ?: Box(Modifier.width((widths[k] ?: DefaultColumnWidth).dp).fillMaxHeight())

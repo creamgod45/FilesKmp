@@ -1277,6 +1277,13 @@ class AppState(val scope: CoroutineScope) {
         }
     }
 
+    init {
+        // Showing or hiding hidden items applies to the folders already open in the sidebar too.
+        scope.launch {
+            snapshotFlow { showHidden to showSystem }.drop(1).collect { treeChildren.keys.toList().forEach { if (treeExpanded[it] == true) loadTreeChildren(it) else treeChildren.remove(it) } }
+        }
+    }
+
     fun toggleTheme() { theme = if (theme == ThemeMode.Dark) ThemeMode.Light else ThemeMode.Dark }
 
     // ------------------------------------------------------------ selection
