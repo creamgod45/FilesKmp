@@ -136,7 +136,7 @@ Inside `each` the current value is `{var.item}` (and `{first}`, since the inner 
 
 ### `{item…}` tokens: only in *per item* arguments
 
-These are filled in for each value in turn, and **only** in the arguments marked *per item* in the action list: `file.copy` (`to`), `file.move` (`to`), `file.rename` (`name`), `file.unzip` (`to`), `image.convert` (`to`), `image.resize` (`to`), `text.template` (`template`), `json.make` (`entries`), `json.set` (`value`), `number.calc` (`formula`), `base64.decode` (`path`), `app.launch` (`args`), `video.convert` (`name`/`to`), `video.compress` (`name`/`to`), `video.scale` (`name`/`to`), `ffmpeg.run` (`args`/`output`/`to`), `meta.set` (`value`), `file.setDates` (`created`/`modified`/`accessed`). Anywhere else (`notify` text, `if` subject, `text.set` …) they stay as typed: use `{first}` or `{var.item}` inside `each` instead.
+These are filled in for each value in turn, and **only** in the arguments marked *per item* in the action list: `file.copy` (`to`), `file.move` (`to`), `file.rename` (`name`), `file.unzip` (`to`), `image.convert` (`to`), `image.resize` (`to`), `text.template` (`template`), `json.make` (`entries`), `json.set` (`value`), `number.calc` (`formula`), `base64.decode` (`path`), `app.launch` (`args`), `video.convert` (`name`/`to`), `video.compress` (`name`/`to`), `video.scale` (`name`/`to`), `video.gif` (`name`/`to`), `ffmpeg.run` (`args`/`output`/`to`), `meta.set` (`value`), `file.setDates` (`created`/`modified`/`accessed`). Anywhere else (`notify` text, `if` subject, `text.set` …) they stay as typed: use `{first}` or `{var.item}` inside `each` instead.
 
 | Token | Value |
 |---|---|
@@ -528,6 +528,16 @@ size={item.size}` — *per item*: `{item…}` tokens work here
   - `codec` (choice: auto|copy|h264|h265|vp9|av1) Video codec, default `auto`
   - `quality` (choice: high|medium|small) Quality, default `medium`
   - `height` (choice: keep|2160|1440|1080|720|480|360) Resolution (output height; only ever scaled down), default `keep`
+  - `name` (text) File name (without extension; tokens allowed), default `{item.stem}` — *per item*: `{item…}` tokens work here
+  - `to` (folder) Destination, default `{item.parent}` — *per item*: `{item…}` tokens work here
+- **`video.gif`** — Video to GIF / 影片轉 GIF *(changes files or the system; skipped in a dry run)*. Makes a looping GIF from a video or a part of it: start, length, width and frames per second. Each video gets a palette of its own, for truer colours and a smaller file.  
+  Input: *files* → Output: *files*
+  - `start` (text) Start (seconds or m:ss), default `0`
+  - `length` (text) Length (seconds; empty = to the end)
+  - `width` (number) Width (px; only ever scaled down), default `640`
+  - `fps` (number) Frames per second, default `12`
+  - `quality` (choice: high|medium|small) Quality, default `high`
+  - `loop` (bool) Loop, default `true`
   - `name` (text) File name (without extension; tokens allowed), default `{item.stem}` — *per item*: `{item…}` tokens work here
   - `to` (folder) Destination, default `{item.parent}` — *per item*: `{item…}` tokens work here
 - **`video.compress`** — Compress video / 壓縮影片 *(changes files or the system; skipped in a dry run)*. Re-encodes a video into a smaller mp4: by quality (high / medium / small), or to a target size in MB (two-pass, to land close to it — e.g. under 25 MB for sending).  

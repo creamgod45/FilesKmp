@@ -4,10 +4,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -43,6 +41,12 @@ fun knownKindOf(f: PinnedFolder): KnownKind {
     }
 }
 
+/** A rounded colour tile with a white symbol: the look the known folders and file types share. */
+@Composable
+private fun Tile(icon: ImageVector, light: Color, deep: Color, size: Dp) = Box(
+    Modifier.size(size).background(Brush.linearGradient(listOf(light, deep)), androidx.compose.foundation.shape.RoundedCornerShape(size * 0.24f)), contentAlignment = Alignment.Center,
+) { Icon(icon, null, Modifier.size(size * 0.66f), tint = Color.White) }
+
 @Composable
 fun KnownFolderGlyph(kind: KnownKind, size: Dp) {
     when (kind) {
@@ -54,26 +58,30 @@ fun KnownFolderGlyph(kind: KnownKind, size: Dp) {
             )
             drawRoundRect(Color(0xFF2A3A4A), topLeft = Offset(w * 0.06f, h * 0.70f), size = Size(w * 0.88f, h * 0.1f), cornerRadius = CornerRadius(w * 0.03f))
         }
-        KnownKind.Downloads -> Icon(Icons.Outlined.Download, null, Modifier.size(size), tint = Color(0xFF13A86B))
-        KnownKind.Documents -> Icon(Icons.Filled.Description, null, Modifier.size(size), tint = Color(0xFF7C93B5))
-        KnownKind.Pictures -> Icon(Icons.Filled.Image, null, Modifier.size(size), tint = Color(0xFF1C8BE4))
-        KnownKind.Music -> Box(
-            Modifier.size(size).background(Brush.linearGradient(listOf(Color(0xFFF59A44), Color(0xFFE5528C))), CircleShape),
-            contentAlignment = Alignment.Center,
-        ) { Icon(Icons.Filled.MusicNote, null, Modifier.size(size * 0.6f), tint = Color.White) }
-        KnownKind.Videos -> Icon(Icons.Filled.VideoLibrary, null, Modifier.size(size), tint = Color(0xFF8C3FE0))
+        KnownKind.Downloads -> Tile(Icons.Filled.Download, Color(0xFF36CF95), Color(0xFF0B8F5B), size)
+        KnownKind.Documents -> Tile(Icons.Filled.Description, Color(0xFF8FB0DB), Color(0xFF4C6FA5), size)
+        KnownKind.Pictures -> Tile(Icons.Filled.Image, Color(0xFF4DB5F7), Color(0xFF1469C9), size)
+        KnownKind.Music -> Tile(Icons.Filled.MusicNote, Color(0xFFFFA24D), Color(0xFFE0457F), size)
+        KnownKind.Videos -> Tile(Icons.Filled.Movie, Color(0xFFB17BF5), Color(0xFF6B2FC4), size)
         KnownKind.Folder -> FolderGlyph(size)
         KnownKind.Home -> Icon(Icons.Filled.AccountCircle, null, Modifier.size(size), tint = Color(0xFF2B88D8))
     }
 }
 
+/** A folder in two layers, lit from above: back with its tab, a sheet of paper, and the front. */
 @Composable
 fun FolderGlyph(size: Dp) {
     Canvas(Modifier.size(size)) {
-        val w = this.size.width; val h = this.size.height
-        drawRoundRect(Color(0xFFE8A92A), topLeft = Offset(0f, h * 0.14f), size = Size(w * 0.45f, h * 0.2f), cornerRadius = CornerRadius(w * 0.06f))
-        drawRoundRect(Color(0xFFF2B83A), topLeft = Offset(0f, h * 0.22f), size = Size(w, h * 0.66f), cornerRadius = CornerRadius(w * 0.07f))
-        drawRoundRect(Color(0xFFFFD25E), topLeft = Offset(0f, h * 0.34f), size = Size(w, h * 0.54f), cornerRadius = CornerRadius(w * 0.07f))
+        val w = this.size.width; val h = this.size.height; val r = w * 0.09f
+        val back = androidx.compose.ui.graphics.Path().apply {
+            moveTo(w * 0.03f + r, h * 0.13f); lineTo(w * 0.34f, h * 0.13f); quadraticTo(w * 0.40f, h * 0.13f, w * 0.44f, h * 0.18f); lineTo(w * 0.49f, h * 0.24f)
+            lineTo(w * 0.97f - r, h * 0.24f); quadraticTo(w * 0.97f, h * 0.24f, w * 0.97f, h * 0.24f + r); lineTo(w * 0.97f, h * 0.80f); lineTo(w * 0.03f, h * 0.80f)
+            lineTo(w * 0.03f, h * 0.13f + r); quadraticTo(w * 0.03f, h * 0.13f, w * 0.03f + r, h * 0.13f); close()
+        }
+        drawPath(back, Brush.verticalGradient(listOf(Color(0xFFF0A92B), Color(0xFFD98B12))))
+        if (w >= 28f) drawRoundRect(Color(0xFFFFF7E3), Offset(w * 0.11f, h * 0.28f), Size(w * 0.78f, h * 0.3f), CornerRadius(w * 0.04f))
+        drawRoundRect(Brush.verticalGradient(listOf(Color(0xFFFFE08A), Color(0xFFFFC23D)), h * 0.36f, h * 0.89f), Offset(w * 0.03f, h * 0.36f), Size(w * 0.94f, h * 0.53f), CornerRadius(r))
+        drawLine(Color(0x99FFFFFF), Offset(w * 0.03f + r, h * 0.365f), Offset(w * 0.97f - r, h * 0.365f), strokeWidth = (h * 0.018f).coerceAtLeast(0.8f))
     }
 }
 

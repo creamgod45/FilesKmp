@@ -40,6 +40,16 @@ import java.nio.file.Paths
 
 // ====================================================================== mouse back / forward buttons
 
+/** Where the pointer is, for Ctrl+V: the pane or tab under it gets the paste. */
+fun Modifier.trackPointer(s: AppState): Modifier = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) {
+            val e = awaitPointerEvent(PointerEventPass.Initial)
+            s.pointer = if (e.type == PointerEventType.Exit) null else e.changes.firstOrNull()?.position
+        }
+    }
+}
+
 /** The mouse's side buttons: Back goes to the previous folder, Forward to the next (like a browser). */
 fun Modifier.mouseNavButtons(s: AppState): Modifier = pointerInput(Unit) {
     awaitPointerEventScope {

@@ -144,7 +144,11 @@ class FlowAction(
 }
 
 /** Questions a shortcut asks while it runs (ui.input / ui.choose / ui.confirm / wait.skippable / debug.show). */
-class FlowPrompt(val kind: String, val title: String, val options: List<String>, val default: String, val answer: kotlinx.coroutines.CompletableDeferred<String?>)
+class FlowPrompt(val kind: String, val title: String, val options: List<String>, val default: String, val answer: kotlinx.coroutines.CompletableDeferred<String?>,
+    /** Kind "form": every question asked before a shortcut runs, defaults filled in; the answers come back joined by [SEP]. */
+    val fields: List<FlowParam> = emptyList()) {
+    companion object { const val SEP = "\u0000" }
+}
 
 class FlowStopped(msg: String) : Exception(msg)
 
@@ -178,6 +182,9 @@ class FlowRun(
     var items: List<String> = input
     val vars = HashMap<String, List<String>>()
     var stepNo = 0
+    /** Told which step of the shortcut itself starts (steps inside "each" / "if" count as part of it). */
+    var onStep: (Int, String) -> Unit = { _, _ -> }
+    private var nesting = 0
 
     companion object { const val MAX_DEPTH = 8 }
 
@@ -246,11 +253,17 @@ class FlowRun(
     fun files(): List<String> = items.filter { it.length < 4096 && (it.contains('\\') || it.contains('/')) && File(it).exists() }
 
     suspend fun runSteps(steps: List<FlowStep>) {
-        for (st in steps) {
+        nesting++
+        try { runList(steps) } finally { nesting-- }
+    }
+
+    private suspend fun runList(steps: List<FlowStep>) {
+        for ((at, st) in steps.withIndex()) {
             coroutineContext.ensureActive()
             if (!st.enabled) continue
             val action = FlowActions.byId[st.action] ?: throw FlowStopped((if (S.zh) "未知的動作：" else "Unknown action: ") + st.action)
             stepNo++
+            if (nesting == 1) onStep(at + 1, action.label)
             items = when {
                 st.input.isEmpty() || st.input == "previous" -> items
                 st.input == "nothing" -> emptyList()
@@ -279,6 +292,33 @@ class FlowRun(
         val d = File(Fs.expandEnv(expand(template, item, index)))
         if (!dryRun) d.mkdirs()
         return d
+    }
+
+    /**
+     * Runs [block] for each path. One that fails (no permission, in use, damaged) is noted in the log and left
+     * out, and the rest goes on; the step only fails when nothing worked.
+     */
+    internal inline fun perFile(paths: List<String>, block: (Int, String) -> String?): List<String> {
+        val out = ArrayList<String>(); var failed = 0; var last = ""
+        paths.forEachIndexed { i, p ->
+            try { block(i, p)?.let { out += it } }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: FlowStopped) { throw e }
+            catch (e: Exception) { failed++; last = (if (e is java.nio.file.AccessDeniedException) tr("Access denied", "權限不足") else e.message ?: e.javaClass.simpleName); log("   ! ${File(p).name}: $last") }
+        }
+        if (failed > 0) { if (out.isEmpty()) throw FlowStopped(last); log(tr("   $failed skipped", "   已略過 $failed 個")) }
+        return out
+    }
+
+    /** Copies or moves [src] to [dst] with the same engine as copy and paste: links aren't followed, and a move never deletes what wasn't copied. */
+    fun transfer(kind: OpKind, src: String, dst: File): String {
+        val job = CopyJob(0, kind, listOf(src), dst.parent ?: dst.path).apply { targets = mapOf(src to dst.path) }
+        CopyEngine.run(job)
+        val bad = job.failures.toList()
+        if (bad.isNotEmpty() && !dst.exists()) throw java.io.IOException(bad[0].reason)
+        bad.forEach { log("   ! ${it.src}: ${it.reason}") }
+        if (kind == OpKind.Move && bad.isEmpty()) s.tagStore.movePath(src, dst.path)
+        return dst.path
     }
 
     /** Numbers among the values (text that isn't a number is skipped). */
@@ -424,28 +464,24 @@ object FlowActions {
             listOf(ArgSpec("count", "數量", "Count", "number", 10))) { st -> items = items.take(int(st, "count", 10)) },
         FlowAction("file.copy", "複製到", "Copy to", CAT_FILES, "把每個項目複製到資料夾（可用 {item.taken:yyyy} 等標記分資料夾）。", "Copies each item into a folder (tokens like {item.taken:yyyy} make subfolders).",
             listOf(ArgSpec("to", "目的資料夾", "Destination folder", "folder", "{desktop}\\Copied")), changes = true) { st ->
-            items = files().mapIndexed { i, p ->
+            items = perFile(files()) { i, p ->
                 val dst = freeName(File(targetDir(rawArg(st, "to"), p, i), File(p).name))
-                if (dryRun) log("   ${File(p).name} → ${dst.path}")
-                else { val src = File(p); if (src.isDirectory) src.copyRecursively(dst) else src.copyTo(dst) }
-                dst.path
+                if (dryRun) { log("   ${File(p).name} → ${dst.path}"); dst.path } else withContext(Dispatchers.IO) { transfer(OpKind.Copy, p, dst) }
             }
         },
         FlowAction("file.move", "移動到", "Move to", CAT_FILES, "把每個項目移到資料夾（可用標記）。", "Moves each item into a folder (tokens allowed).",
             listOf(ArgSpec("to", "目的資料夾", "Destination folder", "folder", "{folder}\\Moved")), changes = true) { st ->
-            items = files().mapIndexed { i, p ->
+            items = perFile(files()) { i, p ->
                 val dst = freeName(File(targetDir(rawArg(st, "to"), p, i), File(p).name))
-                if (dryRun) log("   ${File(p).name} → ${dst.path}")
-                else java.nio.file.Files.move(File(p).toPath(), dst.toPath())
-                dst.path
+                if (dryRun) { log("   ${File(p).name} → ${dst.path}"); dst.path } else withContext(Dispatchers.IO) { transfer(OpKind.Move, p, dst) }
             }
         },
         FlowAction("file.rename", "重新命名", "Rename", CAT_FILES, "依範本重新命名每個項目，例如 {item.taken:yyyy-MM-dd}_{item.index:000}.{item.ext}。", "Renames each item from a template, e.g. {item.taken:yyyy-MM-dd}_{item.index:000}.{item.ext}.",
             listOf(ArgSpec("name", "新名稱", "New name", "text", "{item.stem}_{item.index:000}.{item.ext}")), changes = true) { st ->
-            items = files().mapIndexed { i, p ->
+            items = perFile(files()) { i, p ->
                 val name = expand(rawArg(st, "name"), p, i).trimEnd('.').replace(Regex("[<>:\"/\\\\|?*]"), "_")
                 val dst = File(File(p).parentFile, name).let { if (it.path.equals(p, true)) it else freeName(it) }
-                if (dryRun) log("   ${File(p).name} → ${dst.name}") else if (dst.path != p) { File(p).renameTo(dst); s.tagStore.movePath(p, dst.path) }
+                if (dryRun) log("   ${File(p).name} → ${dst.name}") else if (dst.path != p) { java.nio.file.Files.move(File(p).toPath(), dst.toPath()); s.tagStore.movePath(p, dst.path) }
                 dst.path
             }
         },
@@ -467,19 +503,19 @@ object FlowActions {
         FlowAction("file.zip", "壓縮成 zip", "Make a zip", CAT_FILES, "把所有項目壓縮成一個 zip 檔。", "Puts all items into one zip file.",
             listOf(ArgSpec("to", "zip 檔路徑", "Zip file", "path", "{desktop}\\archive-{date:yyyyMMdd-HHmm}.zip")), changes = true) { st ->
             val out = freeName(File(arg(st, "to")))
-            if (dryRun) log("   ${files().size} → ${out.path}") else withContext(Dispatchers.IO) { zip(files(), out) }
+            if (dryRun) log("   ${files().size} → ${out.path}") else withContext(Dispatchers.IO) { out.parentFile?.mkdirs(); FsExtra.compress(files(), out) }.forEach { log("   ! $it: " + tr("could not be read", "無法讀取")) }
             items = listOf(out.path)
         },
         FlowAction("file.unzip", "解壓縮", "Extract zip", CAT_FILES, "解壓縮每個 zip 檔。", "Extracts each zip file.",
             listOf(ArgSpec("to", "目的資料夾", "Destination", "folder", "{item.parent}\\{item.stem}")), changes = true) { st ->
-            items = files().filter { it.endsWith(".zip", true) }.mapIndexed { i, p ->
+            items = perFile(files().filter { it.endsWith(".zip", true) }) { i, p ->
                 val d = File(expand(rawArg(st, "to"), p, i))
                 if (dryRun) log("   ${File(p).name} → ${d.path}") else withContext(Dispatchers.IO) { unzip(File(p), d) }
                 d.path
             }
         },
         FlowAction("file.readText", "讀取文字內容", "Read text", CAT_FILES, "每個檔案的文字內容（最多 1 MiB）。", "The text of each file (up to 1 MiB).") {
-            items = files().map { p -> File(p).inputStream().use { QuickLook.decode(it.readNBytes(1 shl 20)) } }
+            items = perFile(files()) { _, p -> File(p).inputStream().use { QuickLook.decode(it.readNBytes(1 shl 20)) } }
         },
         FlowAction("file.writeText", "寫入文字檔", "Write text file", CAT_FILES, "把目前內容寫入檔案。", "Writes the values to a file.",
             listOf(ArgSpec("path", "檔案", "File", "path", "{desktop}\\output.txt"), ArgSpec("append", "附加到結尾", "Append", "bool", false)), changes = true) { st ->
@@ -493,7 +529,7 @@ object FlowActions {
                 ArgSpec("format", "結果", "Result", "choice", "hash", listOf("hash", "hash+name")))) { st ->
             val algo = arg(st, "algorithm")
             val withName = arg(st, "format") == "hash+name"
-            items = files().filter { File(it).isFile }.map { p ->
+            items = perFile(files().filter { File(it).isFile }) { _, p ->
                 val md = java.security.MessageDigest.getInstance(algo)
                 File(p).inputStream().use { inp -> val buf = ByteArray(1 shl 20); while (true) { val n = inp.read(buf); if (n < 0) break; md.update(buf, 0, n) } }
                 md.digest().joinToString("") { "%02x".format(it) } + if (withName) "  " + File(p).name else ""
@@ -512,7 +548,7 @@ object FlowActions {
             listOf(ArgSpec("format", "格式", "Format", "choice", "webp", listOf("png", "jpg", "webp")), ArgSpec("quality", "品質（1–100）", "Quality (1–100)", "number", 85),
                 ArgSpec("to", "目的資料夾", "Destination", "folder", "{item.parent}")), changes = true) { st ->
             val fmt = arg(st, "format").lowercase()
-            items = files().filter { it.substringAfterLast('.', "").lowercase() in FsExtra.imageExt }.mapIndexed { i, p ->
+            items = perFile(files().filter { it.substringAfterLast('.', "").lowercase() in FsExtra.imageExt }) { i, p ->
                 val out = freeName(File(targetDir(rawArg(st, "to"), p, i), File(p).nameWithoutExtension + "." + fmt))
                 if (dryRun) log("   ${File(p).name} → ${out.path}") else writeImage(org.jetbrains.skia.Image.makeFromEncoded(File(p).readBytes()), fmt, int(st, "quality", 85), out)
                 out.path
@@ -521,7 +557,7 @@ object FlowActions {
         FlowAction("image.resize", "縮小影像", "Resize images", CAT_IMAGE, "等比例縮小到最長邊不超過指定像素。", "Scales pictures down so the longest side fits.",
             listOf(ArgSpec("max", "最長邊（像素）", "Longest side (px)", "number", 1920), ArgSpec("to", "目的資料夾", "Destination", "folder", "{item.parent}\\resized")), changes = true) { st ->
             val max = int(st, "max", 1920)
-            items = files().filter { it.substringAfterLast('.', "").lowercase() in FsExtra.imageExt }.mapIndexed { i, p ->
+            items = perFile(files().filter { it.substringAfterLast('.', "").lowercase() in FsExtra.imageExt }) { i, p ->
                 val out = freeName(File(targetDir(rawArg(st, "to"), p, i), File(p).name))
                 if (dryRun) log("   ${File(p).name} → ${out.path} (≤ $max px)")
                 else {
@@ -629,7 +665,7 @@ object FlowActions {
         "image.convert" to setOf("to"), "image.resize" to setOf("to"), "text.template" to setOf("template"),
         "json.make" to setOf("entries"), "json.set" to setOf("value"), "number.calc" to setOf("formula"),
         "base64.decode" to setOf("path"), "app.launch" to setOf("args"),
-        "video.convert" to setOf("name", "to"), "video.compress" to setOf("name", "to"), "video.scale" to setOf("name", "to"),
+        "video.convert" to setOf("name", "to"), "video.compress" to setOf("name", "to"), "video.scale" to setOf("name", "to"), "video.gif" to setOf("name", "to"),
         "ffmpeg.run" to setOf("args", "output", "to"),
         "meta.set" to setOf("value"), "file.setDates" to setOf("created", "modified", "accessed"),
     )
@@ -694,21 +730,6 @@ object FlowActions {
         val f = when (fmt) { "png" -> org.jetbrains.skia.EncodedImageFormat.PNG; "webp" -> org.jetbrains.skia.EncodedImageFormat.WEBP; else -> org.jetbrains.skia.EncodedImageFormat.JPEG }
         val data = img.encodeToData(f, quality.coerceIn(1, 100)) ?: throw IllegalStateException("Can't encode $fmt")
         out.parentFile?.mkdirs(); out.writeBytes(data.bytes)
-    }
-
-    private fun zip(paths: List<String>, out: File) {
-        out.parentFile?.mkdirs()
-        java.util.zip.ZipOutputStream(out.outputStream().buffered()).use { z ->
-            for (p in paths) {
-                val root = File(p)
-                val base = root.parentFile
-                root.walkTopDown().filter { it.isFile }.forEach { f ->
-                    z.putNextEntry(java.util.zip.ZipEntry(f.relativeTo(base).path.replace('\\', '/')))
-                    f.inputStream().use { it.copyTo(z) }
-                    z.closeEntry()
-                }
-            }
-        }
     }
 
     private fun unzip(zip: File, dest: File) {
@@ -886,6 +907,20 @@ object FlowStore {
 
     fun importFile(file: File): Flow = save(Flow.fromJson("", file.readText(Charsets.UTF_8)).copy(id = ""))
 
+    /**
+     * Shortcuts worth offering for what is selected now: the person's own, and the samples that take files of these
+     * types (their first "ext:" filter tells) or, with nothing selected, those that need no selection.
+     */
+    fun offered(selection: Collection<String>): List<Flow> {
+        val exts = selection.map { it.substringAfterLast('\\').substringAfterLast('.', "").lowercase() }.toSet()
+        return mine + samples().filter { f ->
+            if (selection.isEmpty()) return@filter "none" in f.accepts || "folder" in f.accepts
+            if ("files" !in f.accepts) return@filter false
+            val want = f.steps.firstOrNull { it.action == "files.filter" }?.args?.get("query")?.toString()?.split(' ')?.firstOrNull { it.startsWith("ext:") } ?: return@filter true
+            want.removePrefix("ext:").split(';').any { it in exts }
+        }
+    }
+
     fun samples(): List<Flow> {
         val zh = S.zh
         return listOf(
@@ -987,6 +1022,6 @@ object FlowStore {
                 if (zh) "擷取所有螢幕存到「圖片\\Screenshots」，複製到剪貼簿並在此顯示。" else "Captures every screen to Pictures\\Screenshots, copies it and shows it here.", "photo",
                 accepts = listOf("none"),
                 steps = listOf(FlowStep("screenshot", mapOf("copy" to true)), FlowStep("sound.play", mapOf("sound" to "asterisk", "wait" to false)), FlowStep("app.navigate")), builtIn = true),
-        )
+        ) + practicalSamples()
     }
 }

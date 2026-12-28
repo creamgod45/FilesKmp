@@ -86,7 +86,8 @@ object SafeDelete {
                 val ok = FastDir.forEach(d, cancelled) { e ->
                     val child = if (d.endsWith("\\")) d + e.name else d + "\\" + e.name
                     when {
-                        e.isDir && e.isReparse -> { val err = deleteLink(child); if (err == null) removed++ else failures += Failure(child, err) }
+                        // A link goes as a link; a cloud folder (OneDrive) is a reparse point with real contents.
+                        e.isDir && e.isReparse -> if (hasContents(child)) stack.add(child to false) else { val err = deleteLink(child); if (err == null) removed++ else failures += Failure(child, err) }
                         e.isDir -> stack.add(child to false)
                         else -> file(child)
                     }
@@ -94,7 +95,7 @@ object SafeDelete {
                 if (!ok && !FastDir.available) runCatching {
                     Files.newDirectoryStream(Paths.get(d)).use { st -> for (c in st) {
                         val a = Files.readAttributes(c, java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-                        when { a.isSymbolicLink || a.isOther -> deleteLink(c.toString()); a.isDirectory -> stack.add(c.toString() to false); else -> file(c.toString()) }
+                        when { a.isSymbolicLink || a.isOther -> deleteLink(c.toString())?.let { failures += Failure(c.toString(), it) } ?: removed++; a.isDirectory -> stack.add(c.toString() to false); else -> file(c.toString()) }
                     } }
                 }
             }
@@ -104,7 +105,7 @@ object SafeDelete {
             val a = runCatching { Files.readAttributes(Paths.get(p), java.nio.file.attribute.BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS) }.getOrNull()
             when {
                 a == null -> failures += Failure(p, if (S.zh) "找不到此項目" else "Not found")
-                a.isSymbolicLink || (a.isOther && a.isDirectory) -> deleteLink(p)?.let { failures += Failure(p, it) } ?: removed++
+                a.isSymbolicLink || (a.isOther && a.isDirectory && !hasContents(p)) -> deleteLink(p)?.let { failures += Failure(p, it) } ?: removed++
                 a.isDirectory -> dir(p)
                 else -> file(p)
             }
@@ -139,6 +140,12 @@ object SafeDelete {
         }
         return explain(p, null)
     }
+
+    /** A reparse-point folder that isn't a link (it resolves to itself): its contents are its own. */
+    private fun hasContents(p: String): Boolean = runCatching {
+        val f = Paths.get(p).toAbsolutePath()
+        f.toRealPath().toString().equals(f.parent.toRealPath().resolve(f.fileName).toString(), ignoreCase = true)
+    }.getOrDefault(false)
 
     private fun deleteLink(p: String): String? = try {
         // A junction / directory symlink: RemoveDirectory takes away the link only, not what it points to.

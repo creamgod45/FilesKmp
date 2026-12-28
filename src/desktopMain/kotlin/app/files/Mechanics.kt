@@ -108,7 +108,10 @@ object M {
     const val THUMB_LARGE = 256           // px for grid / cards / preview (Constants.cs ShellIconSizes.Jumbo = 256)
     const val THUMB_RADIUS = 2            // App.xaml:23-24 thumbnail corner radius
     const val THUMB_WORKERS = 2           // helper processes (estimated)
-    const val THUMB_MEMORY_ITEMS = 400    // thumbnails kept in memory (estimated)
+    const val THUMB_MEMORY_BYTES = 48L * 1024 * 1024 // thumbnails kept in memory: about 190 large or 1,300 small ones
+    const val THUMB_HELPER_IDLE_S = 30L   // a helper process ends after this long without work
+    const val ICON_MEMORY_BYTES = 8L * 1024 * 1024   // programs' own icons
+    const val IDLE_TRIM_MS = 30_000L      // the window in the background this long (or minimized): give memory back
     const val BG_DEFAULT_INTERVAL_MIN = 10 // background picture timer (estimated)
     const val MICA_BLUR = 18f             // blur on the 320-px wallpaper copy (estimated)
     const val FOLDER_SIZE_WORKERS = 2     // folders measured at once (estimated)

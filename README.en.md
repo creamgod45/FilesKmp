@@ -1,32 +1,83 @@
+<div align="center">
+
 # FilesKmp
 
-[繁體中文](README.md) | English
+**A file manager that works as one with Windows**
 
-A Windows desktop file manager built with Kotlin and Compose Multiplatform, with tabs, split panes, search, previews, tags, and customizable shortcut workflows. The current target is Windows only. This project does not implement every feature of the original Files application.
+Tabs, split panes, Quick Look, and shortcuts that do the work for you.
 
-![FilesKmp Details view](shots/details.png)
+[繁體中文](README.md) · English
 
-*Existing repository screenshot; appearance can vary by version, language, and settings.*
+[Download](https://github.com/creamgod45/FilesKmp/releases) · [User guide](docs/USER-GUIDE.en.md) · [Changelog](CHANGELOG.en.md) · [Measurements (Chinese)](docs/PERFORMANCE.md)
 
-## Documentation
+<img src="docs/images/hero.webp" alt="The FilesKmp window: Cards layout and the details pane">
 
-| Document | 繁體中文 | English |
+</div>
+
+FilesKmp is a Windows file manager made with Kotlin and Compose Multiplatform. It uses Windows' own clipboard, drag and drop, permissions and network shares, so it mixes freely with Explorer. Windows only. The interface follows the system language: Traditional Chinese (as in these pictures) or English.
+
+## Video to GIF from the right-click menu
+
+Right-click a video → Shortcuts → Video to GIF, set the start, length, width and frames per second, and the GIF appears next to the video. Nothing else to install.
+
+<div align="center"><img src="docs/images/video-to-gif.gif" alt="Right-clicking a video, choosing Video to GIF, filling in the settings and previewing the result"></div>
+
+## Build your own shortcut
+
+A shortcut is a stack of step cards: drag to reorder, insert an action anywhere, and undo with `Ctrl+Z`. Use a dry run to see what would happen before running it for real.
+
+<div align="center"><img src="docs/images/shortcut-editor.gif" alt="Dragging steps, undoing, inserting an action and searching shortcuts"></div>
+
+The right-click menu lists only the shortcuts that suit the selected files. Useful ones are built in:
+
+| Tidy up | Photos and videos | Documents and lists |
 | --- | --- | --- |
-| Project overview | [README](README.md) | This page |
-| User manual | [使用者手冊](docs/USER-GUIDE.zh-TW.md) | [User guide](docs/USER-GUIDE.en.md) |
-| Change history | [Changelog](CHANGELOG.md) | [Changelog](CHANGELOG.en.md) |
+| Tidy this folder by type | **Video to GIF** | Clipboard to today's note |
+| Find duplicate files (lists only, deletes nothing) | Shrink videos to 25 MB | File list for Excel (CSV) |
+| Rename and number | Save a video's sound as MP3 | Copy as Markdown links |
+| Put the date in front of names | Shrink photos and zip them | Compute and copy SHA-256 |
+| Back up the selection | Sort photos by date taken | Extract each zip to its own folder |
 
-Advanced references: [shortcut format and actions](docs/SHORTCUTS-SPEC.md) and [UI and behavior research notes](MECHANICS.md) (development reference, not a user manual).
+<div align="center"><img src="docs/images/shortcuts.webp" alt="The shortcut window: grouped list on the left, step cards on the right"></div>
 
-## Features
+## Drop it where you want it
 
-- Tabs and split panes; Details, List, Cards, and Grid layouts.
-- Copy, cut, paste, batch rename, ZIP creation/extraction, and Recycle Bin access.
-- Name and path search with extension, size, date, wildcard, and regular expression filters.
-- Quick Look, thumbnails, metadata editing, tags, and disk usage analysis.
-- Customizable toolbar, keyboard bindings, themes, and background pictures.
-- Importable and editable shortcut workflows with dry runs, execution logs, and AI-assisted editing.
-- Git operations and patch tools (require an available Git environment).
+Drag from the desktop, Explorer, a browser, mail attachments or an archive straight onto a pane, folder or tab, and drag files out to other programs.
+
+<div align="center"><img src="docs/images/drag-panes.gif" alt="Dragging a photo from the right pane into a folder on the left"></div>
+
+- **Paste looks at the pointer.** `Ctrl+V` pastes into the pane under it. With the pointer elsewhere, a small map lets you choose a left/right or top/bottom pane, or another tab.
+- **Text pastes too.** Save it as Markdown, TXT, HTML, JSON, CSV, XML or YAML; pictures become PNG files.
+- **One failed file doesn't ruin the job.** Files without permission or in use are skipped and listed with the reason while the rest finishes; retry them, or continue as administrator.
+
+## Easy on the eyes
+
+<table>
+<tr>
+<td width="50%"><img src="docs/images/grid.webp" alt="Photo thumbnails in the Grid layout"><br>Large thumbnails</td>
+<td width="50%"><img src="docs/images/gallery-dark.webp" alt="Gallery layout in the dark theme"><br>Gallery layout and dark theme</td>
+</tr>
+<tr>
+<td><img src="docs/images/quicklook-dark.webp" alt="Quick Look showing a photo"><br>Press Space for Quick Look</td>
+<td><img src="docs/images/markdown.webp" alt="Quick Look showing a Markdown document"><br>Previews Markdown, Office, PDF and code</td>
+</tr>
+<tr>
+<td><img src="docs/images/split-dark.webp" alt="Side-by-side panes in the dark theme"><br>Split side by side or top and bottom</td>
+<td><img src="docs/images/menu.webp" alt="Windows 11 style right-click menu"><br>Redesigned right-click menu</td>
+</tr>
+</table>
+
+*The photos are drawings made for this demonstration.*
+
+## And more
+
+- **Safe folder sharing**: Windows' own encrypted SMB 3 shares, only for the accounts you choose and read-only by default; no SMB 1, guests or "Everyone".
+- **Search**: names and paths, with extension, size, date, wildcard and regular expression filters.
+- **File tools**: batch rename, ZIP creation and extraction, tags, metadata editing, disk usage analysis.
+- **Lighter on memory**: the methods, the measurements and what did not get faster are in [the measurements](docs/PERFORMANCE.md) (Chinese).
+- **Yours to shape**: customize the toolbar, keys, themes and background pictures; includes Git operations and an optional AI shortcut assistant.
+
+Reference: [shortcut format and actions](docs/SHORTCUTS-SPEC.md), [interface and behavior notes](MECHANICS.md) (for developers).
 
 ## Install and launch
 
@@ -61,12 +112,12 @@ Use Windows and a full JDK. Packaging looks for `jpackage.exe` from JDK 21 or la
 # Build the application with its runtime: build/FilesKmp/FilesKmp.exe
 .\gradlew.bat windowsApp
 # Build an MSI in build/installers/
-.\gradlew.bat windowsMsi -PappVersion=1.3.0
+.\gradlew.bat windowsMsi -PappVersion=1.5.0
 # Explicit packaging tool paths (replace with your actual locations)
 .\gradlew.bat windowsMsi "-PjdkHome=C:\Java\jdk-25" "-PwixHome=C:\Tools\wix314"
 ```
 
-`appVersion` in `build.gradle.kts` controls the application version and defaults to `1.3.0`. `package.json` exists for build integration; its version is not the application version source.
+`appVersion` in `build.gradle.kts` controls the application version and defaults to `1.5.0`. `package.json` exists for build integration; its version is not the application version source.
 
 ## Settings and issue reports
 

@@ -156,7 +156,7 @@ object TbCommands {
         // 檔案操作
         TbCmd("CutItem", "剪下", "Cut", TbCategory.FileOps, Icons.Outlined.ContentCut, hotkey = "Ctrl+X", enabled = { sel(it) }, run = { it.copy(cut = true) }),
         TbCmd("CopyItem", "複製", "Copy", TbCategory.FileOps, Icons.Outlined.ContentCopy, hotkey = "Ctrl+C", enabled = { sel(it) }, run = { it.copy() }),
-        TbCmd("PasteItem", "貼上", "Paste", TbCategory.FileOps, Icons.Outlined.ContentPaste, hotkey = "Ctrl+V", enabled = { it.clipboard != null && it.canCreateHere }, run = { it.paste() }),
+        TbCmd("PasteItem", "貼上", "Paste", TbCategory.FileOps, Icons.Outlined.ContentPaste, hotkey = "Ctrl+V", enabled = { it.canPaste }, run = { it.paste() }),
         TbCmd("Rename", "重新命名", "Rename", TbCategory.FileOps, Icons.Outlined.DriveFileRenameOutline, hotkey = "F2", enabled = { sel(it) }, run = { it.startRename() }),
         TbCmd("BatchRename", "批次重新命名", "Batch rename", TbCategory.FileOps, Icons.Outlined.DriveFileRenameOutline, hotkey = "Ctrl+Shift+F2", enabled = { sel(it) && !it.tab.isRecycleBin }, run = { it.openBatchRename() }),
         TbCmd("EditProperties", "編輯屬性與中繼資料", "Edit properties", TbCategory.FileOps, Icons.Outlined.EditNote, hotkey = "Ctrl+Shift+M", enabled = { sel(it) && !it.tab.isRecycleBin }, run = { it.openMetadata() }),
@@ -217,7 +217,7 @@ object TbCommands {
             enabled = { (it.recycleInfo?.first ?: 1L) > 0 && !it.emptyingRecycle }, run = { it.confirmEmptyRecycle = true }),
         // 捷徑
         TbCmd("Flows", "捷徑", "Shortcuts", TbCategory.Run, Icons.Outlined.Bolt,
-            groupItems = { s -> FlowStore.all().map { f -> MenuEntry(f.name, Icons.Outlined.Bolt, f.hotkey) { s.runFlow(f) } } +
+            groupItems = { s -> FlowStore.offered(s.tab.selection).map { f -> MenuEntry(f.name, flowIcon(f.icon), f.hotkey) { s.runFlow(f) } } +
                 MenuEntry(if (S.zh) "管理捷徑…" else "Manage shortcuts…", Icons.Outlined.Tune, "Ctrl+Alt+S", separatorBefore = true) { s.flowsOpen = true } }),
         TbCmd("OpenFlows", "管理捷徑", "Manage shortcuts", TbCategory.Run, Icons.Outlined.Tune, hotkey = "Ctrl+Alt+S", run = { it.flowsOpen = true }),
         // 預覽與說明

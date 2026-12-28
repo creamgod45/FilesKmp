@@ -2,9 +2,55 @@
 
 [繁體中文](CHANGELOG.md) | English · [README](README.en.md) · [User guide](docs/USER-GUIDE.en.md)
 
-Released entries are based on local Git tags and commit history. Dates are the corresponding commit dates. Unreleased changes are not necessarily available for download. The default build version `1.3.0` is the next planned version and is not a release until it is tagged.
+Released entries are based on local Git tags and commit history. Dates are the corresponding commit dates. Unreleased changes are not necessarily available for download. The default build version is `appVersion` in `build.gradle.kts`.
 
-## Unreleased (1.3.0)
+## [1.5.0] — 2026-12-28
+
+### Added
+
+- Shared clipboard with Windows: files copied or cut in Explorer or other programs can be pasted here, and the other way round.
+- `Ctrl+V` pastes into the pane or tab under the pointer. With the pointer elsewhere and several folders open, a small map asks where to paste (left/right or top/bottom pane, or another tab; keys `1`–`9`).
+- Pasted or dropped text can be saved as Markdown, TXT, HTML, JSON, CSV, XML or YAML; pictures become PNG files and links `.url` files.
+- Drag from the desktop, Explorer, browsers, mail attachments and archive windows onto any pane, folder or tab, and drag files out of the window.
+- Folder sharing with Windows' own encrypted SMB 3 shares, for chosen accounts only and read-only by default; no SMB 1, guests or "Everyone".
+- Items that failed to copy can be retried from the job card, or continued as administrator (Windows asks through UAC).
+- With split panes, the right-click menu copies or moves straight to the other pane.
+- Video to GIF from a video's right-click menu, with start, length, width and frames per second; your own shortcuts can use the new `video.gif` action.
+- 13 built-in shortcuts: tidy by type, find duplicates, rename and number, date in front of names, backup, clipboard to note, shrink and zip photos, videos to 25 MB, video to GIF, video to MP3, extract each zip, file list CSV, and Markdown links.
+- A Shortcuts submenu in the right-click menu that lists only those suiting the selection.
+
+### Changed
+
+- New icons for file types, folders and drives; programs and shortcuts show their own.
+- Redesigned shortcut window: searchable groups, step cards, drag to reorder, insert between steps, undo and redo; settings asked before a run are now one form.
+- Windows 11 style right-click menu: a row of buttons for common actions, and arrow-key navigation.
+- Lower memory use: methods and measurements are in [docs/PERFORMANCE.md](docs/PERFORMANCE.md) (Chinese).
+- Lists refresh when the window comes back to the front or another program changes the folder.
+- Kotlin 2.5.0, Compose Multiplatform 1.13.0, coroutines 1.11.0, anthropic-java 3.27.0 and Gradle 9.9.4.
+
+### Fixed
+
+- A file without permission or in use no longer stops a whole copy, move, delete or zip: it is skipped, the rest is finished, and the reasons are listed.
+- A move to another drive deletes a source only after a complete copy whose size matches, and never empties the target of a linked folder.
+- Same-named files from different folders no longer overwrite each other when copied together.
+- Opening a file whose name contains characters such as `&` can no longer run part of the name as a command.
+- One failed file no longer stops a shortcut that handles several.
+- The right-click menu stays in place while Windows' entries load, and keys pressed in a menu no longer reach the list behind it.
+- A delete started while another is running waits its turn instead of being ignored.
+
+## [1.4.1] — 2026-12-07
+
+- Columns and Gallery layouts, dragging to the sidebar and split panes, mouse side buttons, operation progress, and drive hot-plug detection.
+
+Source: tag `v1.4.1`, commit `d261925` (PR #5).
+
+## [1.4.0] — 2026-12-05
+
+- Adjusted the update information interface.
+
+Source: tag `v1.4.0`, commit `ff3bf28`.
+
+## [1.3.0] — 2026-11-08
 
 ### Added
 
@@ -25,7 +71,7 @@ Released entries are based on local Git tags and commit history. Dates are the c
 - Long right-click menus in short windows open up or down to fit, and scroll when they still don't fit.
 - Quick Look sizes Windows preview handlers in physical pixels and gives keyboard focus back to the file list after closing.
 
-Source: commits after `v1.2.0` (`0c26a6f` to the present).
+Source: tag `v1.3.0`, commit `8c78b57` (PR #4).
 
 ## [1.2.0] — 2026-11-05
 
@@ -67,6 +113,10 @@ Source: tag `v1.0.1`, commit `a654e3f` (PR #2).
 
 Source: tag `v1.0.0`, commit `c988a5d` (PR #1), and preceding initial commits.
 
+[1.5.0]: https://github.com/creamgod45/FilesKmp/releases/tag/v1.5.0
+[1.4.1]: https://github.com/creamgod45/FilesKmp/releases/tag/v1.4.1
+[1.4.0]: https://github.com/creamgod45/FilesKmp/releases/tag/v1.4.0
+[1.3.0]: https://github.com/creamgod45/FilesKmp/releases/tag/v1.3.0
 [1.2.0]: https://github.com/creamgod45/FilesKmp/releases/tag/v1.2.0
 [1.0.1]: https://github.com/creamgod45/FilesKmp/releases/tag/v1.0.1
 [1.0.0]: https://github.com/creamgod45/FilesKmp/releases/tag/v1.0.0

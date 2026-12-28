@@ -385,7 +385,7 @@ class AnthropicBackend(key: String?, private val baseUrl: String?) : AiBackend {
             BetaStopReason.MAX_TOKENS -> "max_tokens"
             else -> if (calls.isEmpty()) "end" else "tools"
         }
-        return AiTurn(texts, calls, stop, resp.stopDetails().flatMap { it.explanation() }.orElse(""), resp.content().any { it.fallback().isPresent })
+        return AiTurn(texts, calls, stop, resp.stopDetails().flatMap { it.refusal() }.flatMap { it.explanation() }.orElse(""), resp.content().any { it.fallback().isPresent })
     }
 
     override fun addResults(results: List<Pair<AiCall, AiToolResult>>) {

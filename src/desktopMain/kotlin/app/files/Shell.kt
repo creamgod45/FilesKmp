@@ -81,9 +81,9 @@ fun TabStrip(s: AppState) {
                     .background(if (sel) p.tabSelected else Color.Transparent)
                     .contextMenu {
                         listOf(
-                            MenuEntry("New tab", Icons.Outlined.Add, "Ctrl+T") { s.newTab() },
-                            MenuEntry("Duplicate tab", Icons.Outlined.ContentCopy, "Ctrl+Shift+K") { s.newTab(t.location) },
-                            MenuEntry("Close tab", Icons.Outlined.Close, "Ctrl+W", separatorBefore = true) { s.closeTab(i) },
+                            MenuEntry(tr("New tab", "新增分頁"), Icons.Outlined.Add, "Ctrl+T") { s.newTab() },
+                            MenuEntry(tr("Duplicate tab", "複製分頁"), Icons.Outlined.ContentCopy, "Ctrl+Shift+K") { s.newTab(t.location) },
+                            MenuEntry(tr("Close tab", "關閉分頁"), Icons.Outlined.Close, "Ctrl+W", separatorBefore = true) { s.closeTab(i) },
                         )
                     }
             ) {
@@ -390,6 +390,7 @@ fun layoutIcon(l: LayoutMode) = when (l) {
 fun Flyout(open: Boolean, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     if (!open) return
     val p = LocalPalette.current
+    PopupKeys()
     androidx.compose.ui.window.Popup(
         alignment = Alignment.TopStart, offset = offsetDp(0, 40), onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.PopupProperties(focusable = true),
@@ -539,6 +540,7 @@ fun sidebarFolderMenu(s: AppState, path: String, tree: Boolean): List<MenuEntry>
         if (pinned) MenuEntry(S.unpinFromSidebar, Icons.Outlined.PushPin, separatorBefore = true) { s.unpin(path) }
         else MenuEntry(S.pinToSidebar, Icons.Outlined.PushPin, separatorBefore = true) { s.pin(path) },
         MenuEntry(S.copyPath, Icons.Outlined.Link) { copyText(path) },
+        if (!NetworkFs.isUnc(path) && Fs.parent(path) != null) MenuEntry(tr("Share on the network…", "在網路上分享…"), Icons.Outlined.FolderShared) { s.shareFor = path } else null,
         systemMenuEntry(s, listOf(path)),
     )
 }
@@ -604,7 +606,7 @@ fun SidebarRow(
             DragKeys.install()
             dropState.fileDrag = FileDrag(listOf(dropPath)).also { d -> d.pos = rowCoords?.localToRoot(o) ?: o }
         },
-        onMove = { pos -> dropState.fileDrag?.let { d -> d.pos = rowCoords?.localToRoot(pos) ?: pos } },
+        onMove = { pos -> dropState.moveFileDrag(rowCoords?.takeIf { it.isAttached }?.localToRoot(pos) ?: pos) },
         onEnd = { dropState.finishFileDrag() },
     ) else positioned
     Box(if (menu != null) draggable.contextMenu(entries = menu) else draggable) {
@@ -670,7 +672,7 @@ fun StatusBar(s: AppState, items: List<FileItem>, t: TabState = s.tab) {
             t.git?.let { g ->
                 T("${g.branch}  ↑${g.ahead} ↓${g.behind}", size = 12.sp, color = p.textSecondary)
             }
-            s.clipboard?.let { T("${it.paths.size} on clipboard (${if (it.cut) "cut" else "copy"})", size = 12.sp, color = p.textTertiary) }
+            s.clipboard?.let { T(tr("${it.paths.size} on clipboard (${if (it.cut) "cut" else "copy"})", "剪貼簿：${it.paths.size} 個項目（${if (it.cut) "剪下" else "複製"}）"), size = 12.sp, color = p.textTertiary) }
             if (!t.isHome) IconSizeSlider(s)
         }
     }
@@ -704,21 +706,24 @@ fun StatusCenter(s: AppState) {
             .background(p.flyout, RoundedCornerShape(8.dp)).border(1.dp, p.controlStroke, RoundedCornerShape(8.dp)).padding(12.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            T("File operations", Modifier.weight(1f), size = 16.sp, weight = FontWeight.SemiBold)
+            T(tr("File operations", "檔案作業"), Modifier.weight(1f), size = 16.sp, weight = FontWeight.SemiBold)
             Hover(Modifier.height(28.dp), onClick = { CopyEngine.clearFinished() }) {
-                T("Clear finished", Modifier.align(Alignment.Center).padding(horizontal = 8.dp), size = 12.sp, color = p.accentText)
+                T(tr("Clear finished", "清除已完成"), Modifier.align(Alignment.Center).padding(horizontal = 8.dp), size = 12.sp, color = p.accentText)
             }
         }
-        T("One task per disk at a time; tasks on different disks run together.", Modifier.padding(top = 2.dp, bottom = 8.dp), size = 12.sp, color = p.textSecondary, maxLines = 2)
+        T(tr("One task per disk at a time; tasks on different disks run together.", "每顆磁碟一次一個工作，不同磁碟同時進行。"), Modifier.padding(top = 2.dp, bottom = 8.dp), size = 12.sp, color = p.textSecondary, maxLines = 2)
         // A running (or finished, not yet closed) shortcut, above the file operations.
         s.flowRun?.let { r -> FlowRunCard(s, r); Spacer(Modifier.height(8.dp)) }
         if (CopyEngine.jobs.isEmpty() && s.flowRun == null && s.opTasks.isEmpty()) {
-            T("No file operations yet", Modifier.padding(vertical = 16.dp), color = p.textSecondary)
+            T(tr("No file operations yet", "目前沒有檔案作業"), Modifier.padding(vertical = 16.dp), color = p.textSecondary)
         }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(s.opTasks, key = { System.identityHashCode(it) }) { task ->
                 Column(Modifier.fillMaxWidth().background(p.control, RoundedCornerShape(6.dp)).border(1.dp, p.controlStroke, RoundedCornerShape(6.dp)).padding(10.dp)) {
-                    T(task.title, size = 13.sp, weight = FontWeight.SemiBold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        T(task.title, Modifier.weight(1f), size = 13.sp, weight = FontWeight.SemiBold)
+                        if (task.canCancel) IconBtn(Icons.Outlined.Close, tr("Cancel", "取消"), { task.cancelled = true; task.canCancel = false }, width = 28.dp, height = 24.dp, iconSize = 12.dp)
+                    }
                     Spacer(Modifier.height(6.dp))
                     val f = task.fraction
                     if (f == null) BusyBar(Modifier.fillMaxWidth()) else ProgressBar(f, Modifier.fillMaxWidth(), color = p.accent)
@@ -748,18 +753,33 @@ fun JobCard(job: CopyJob) {
         }
         Spacer(Modifier.height(6.dp))
         if (job.state == JobState.Running && job.uiScanning) BusyBar(Modifier.fillMaxWidth())
-        else ProgressBar(frac, Modifier.fillMaxWidth(), color = when (job.state) { JobState.Failed -> p.danger; JobState.Cancelled -> p.textTertiary; else -> p.accent })
+        else ProgressBar(frac, Modifier.fillMaxWidth(), color = when (job.state) { JobState.Failed, JobState.Partial -> p.danger; JobState.Cancelled -> p.textTertiary; else -> p.accent })
         Spacer(Modifier.height(6.dp))
         val status = when (job.state) {
-            JobState.Queued -> "Waiting for the disk to be free"
-            JobState.Running -> if (job.uiScanning) "Scanning folders… ${job.uiTotalFiles} files, ${Fs.sizeText(job.uiTotal)}"
-                else "${job.uiDoneFiles} of ${job.uiTotalFiles} files · ${Fs.sizeText(job.uiDone)} of ${Fs.sizeText(job.uiTotal)} · ${Fs.sizeText(job.uiSpeed.toLong())}/s"
-            JobState.Done -> "Done · ${Fs.sizeText(job.uiTotal)} at ${Fs.sizeText(job.uiSpeed.toLong())}/s"
-            JobState.Failed -> "Failed: ${job.error}"
-            JobState.Cancelled -> "Cancelled"
+            JobState.Queued -> tr("Waiting for the disk to be free", "等待磁碟空閒")
+            JobState.Running -> if (job.uiScanning) tr("Scanning folders… ${job.uiTotalFiles} files, ${Fs.sizeText(job.uiTotal)}", "正在掃描資料夾… ${job.uiTotalFiles} 個檔案，${Fs.sizeText(job.uiTotal)}")
+                else "${job.uiDoneFiles} / ${job.uiTotalFiles} · ${Fs.sizeText(job.uiDone)} / ${Fs.sizeText(job.uiTotal)} · ${Fs.sizeText(job.uiSpeed.toLong())}/s"
+            JobState.Done -> tr("Done", "完成") + (if (job.uiTotal > 0) " · ${Fs.sizeText(job.uiTotal)}" else "") + (if (job.uiSpeed >= 1) " · ${Fs.sizeText(job.uiSpeed.toLong())}/s" else "")
+            JobState.Partial -> tr("Done, except ${job.failures.size} item(s)", "已完成，${job.failures.size} 個項目無法處理")
+            JobState.Failed -> tr("Stopped: ", "已停止：") + job.error
+            JobState.Cancelled -> tr("Cancelled", "已取消")
         }
         T(status, size = 12.sp, color = p.textSecondary)
         if (job.state == JobState.Running && job.uiFile.isNotEmpty()) T(job.uiFile, size = 12.sp, color = p.textTertiary)
+        if (job.failures.isNotEmpty() && job.state != JobState.Running && job.state != JobState.Queued) {
+            var all by remember(job) { mutableStateOf(false) }
+            val s = LocalAppState.current
+            Spacer(Modifier.height(6.dp))
+            job.failures.take(if (all) 100 else 3).forEach { f ->
+                T(File(f.src).name, size = 12.sp); T(f.reason, size = 11.sp, color = p.danger)
+            }
+            if (!all && job.failures.size > 3) Hover(Modifier.height(24.dp), onClick = { all = true }) { T(tr("Show all", "顯示全部"), Modifier.align(Alignment.Center).padding(horizontal = 6.dp), size = 12.sp, color = p.accentText) }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DialogButton(S.retry, primary = true) { CopyEngine.retry(job) }
+                if (job.failures.any { it.denied }) DialogButton(tr("Continue as administrator", "以系統管理員繼續"), primary = false) { s?.retryAsAdmin(job) }
+            }
+        }
     }
 }
 
@@ -805,10 +825,10 @@ fun DeleteDialog(s: AppState, paths: List<String>) {
             Modifier.width(440.dp).shadow8().background(p.flyout, RoundedCornerShape(8.dp)).border(1.dp, p.controlStroke, RoundedCornerShape(8.dp))
         ) {
             Column(Modifier.padding(24.dp)) {
-                T("Delete item${if (paths.size == 1) "" else "s"}", size = 20.sp, weight = FontWeight.SemiBold)
+                T(tr("Delete item${if (paths.size == 1) "" else "s"}", "刪除項目"), size = 20.sp, weight = FontWeight.SemiBold)
                 Spacer(Modifier.height(12.dp))
                 T(
-                    if (paths.size == 1) "Are you sure you want to delete \"${Fs.displayName(paths[0])}\"?" else "Are you sure you want to delete these ${paths.size} items?",
+                    if (paths.size == 1) tr("Are you sure you want to delete \"${Fs.displayName(paths[0])}\"?", "確定要刪除「${Fs.displayName(paths[0])}」嗎？") else tr("Are you sure you want to delete these ${paths.size} items?", "確定要刪除這 ${paths.size} 個項目嗎？"),
                     maxLines = 3,
                 )
                 Spacer(Modifier.height(12.dp))
@@ -816,15 +836,15 @@ fun DeleteDialog(s: AppState, paths: List<String>) {
                 else Row(Modifier.clickable { permanent = !permanent }, verticalAlignment = Alignment.CenterVertically) {
                     Icon(if (permanent) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank, null, Modifier.size(18.dp), tint = if (permanent) p.accent else p.textSecondary)
                     Spacer(Modifier.width(8.dp))
-                    T("Permanently delete (skip the Recycle Bin)")
+                    T(tr("Permanently delete (skip the Recycle Bin)", "永久刪除（不經過資源回收筒）"))
                 }
             }
             Row(Modifier.fillMaxWidth().background(p.layer).padding(24.dp, 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(Modifier.weight(1f).height(32.dp).clip(RoundedCornerShape(4.dp)).background(p.accent).clickable { s.doDelete(paths, permanent) }) {
-                    T("Delete", Modifier.align(Alignment.Center), color = if (p.dark) Color.Black else Color.White)
+                    T(S.delete, Modifier.align(Alignment.Center), color = if (p.dark) Color.Black else Color.White)
                 }
                 Box(Modifier.weight(1f).height(32.dp).clip(RoundedCornerShape(4.dp)).background(p.control).border(1.dp, p.controlStroke, RoundedCornerShape(4.dp)).clickable { s.confirmDelete = null }) {
-                    T("Cancel", Modifier.align(Alignment.Center))
+                    T(tr("Cancel", "取消"), Modifier.align(Alignment.Center))
                 }
             }
         }

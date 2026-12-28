@@ -233,7 +233,7 @@ private fun MdPicture(b: MdBlock.Picture, baseDir: File?) {
         bmp = withContext(Dispatchers.IO) {
             runCatching {
                 val f = File(b.src).let { if (it.isAbsolute) it else File(baseDir, java.net.URLDecoder.decode(b.src, "UTF-8")) }
-                if (f.isFile && f.length() < M.PREVIEW_MAX_BYTES) org.jetbrains.skia.Image.makeFromEncoded(f.readBytes()).toComposeImageBitmap() else null
+                if (f.isFile && f.length() < M.PREVIEW_MAX_BYTES) org.jetbrains.skia.Image.makeFromEncoded(f.readBytes()).use { it.toComposeImageBitmap() } else null
             }.getOrNull()
         }
     }

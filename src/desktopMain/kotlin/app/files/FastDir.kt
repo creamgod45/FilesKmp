@@ -74,7 +74,7 @@ object FastDir {
                     }
                     val size = ((data.get(ValueLayout.JAVA_INT, 28).toLong() and 0xFFFFFFFFL) shl 32) or (data.get(ValueLayout.JAVA_INT, 32).toLong() and 0xFFFFFFFFL)
                     onEntry(Entry(name, attrs, size, time(4), time(20)))
-                } while (f.next.invokeWithArguments(h, data) as Int != 0)
+                } while (f.next.invoke(h, data) as Int != 0)
             } finally {
                 f.close.invokeWithArguments(h)
             }
@@ -82,10 +82,13 @@ object FastDir {
         }
     }
 
-    fun toItem(dir: String, e: Entry): FileItem {
-        val path = if (dir.endsWith("\\")) dir + e.name else dir + "\\" + e.name
-        return FileItem(
-            path = path, name = e.name, isDir = e.isDir, size = if (e.isDir) 0 else e.size,
+    /** [dir] with its closing "\\": one string that every item of the folder shares. */
+    fun folderPrefix(dir: String): String = if (dir.endsWith("\\")) dir else dir + "\\"
+
+    /** [prefix] comes from [folderPrefix]. */
+    fun toItem(prefix: String, e: Entry): FileItem {
+        return FileItem.inFolder(
+            prefix = prefix, name = e.name, isDir = e.isDir, size = if (e.isDir) 0 else e.size,
             modified = e.modified, created = e.created,
             hidden = e.attributes and ATTR_HIDDEN != 0,
             system = isSystemItem(e.attributes and ATTR_SYSTEM != 0, e.name),
@@ -95,7 +98,8 @@ object FastDir {
     /** Whole folder as items, or null when FastDir can't read it. */
     fun list(dir: String): List<FileItem>? {
         val out = ArrayList<FileItem>()
-        return if (forEach(dir) { out.add(toItem(dir, it)) }) out else null
+        val prefix = folderPrefix(dir)
+        return if (forEach(dir) { out.add(toItem(prefix, it)) }) out else null
     }
 
 }

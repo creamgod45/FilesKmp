@@ -20,6 +20,9 @@ enum class SortBy(val label: String) { Name("Name"), DateModified("Date modified
 class OpTask(val title: String) {
     var detail by mutableStateOf("")
     var fraction by mutableStateOf<Float?>(null)
+    /** Set when the job can be stopped; [cancelled] is what it looks at. */
+    var canCancel by mutableStateOf(false)
+    @Volatile var cancelled = false
 }
 
 enum class LayoutMode(val label: String) { Details("Details"), List("List"), Cards("Cards"), Grid("Grid"), Columns("Columns"), Gallery("Gallery");
@@ -263,12 +266,33 @@ class AppState(val scope: CoroutineScope) {
     var paneAreaRect by mutableStateOf(androidx.compose.ui.geometry.Rect.Zero)
     var fileDrag by mutableStateOf<FileDrag?>(null)
     val folderDropRects = mutableStateMapOf<String, androidx.compose.ui.geometry.Rect>()
+    // Read only while something is dragged or pasted: plain maps, so scrolling redraws nothing for them.
+    val rowDropRects = HashMap<Any, Pair<String, androidx.compose.ui.geometry.Rect>>()
+    val paneRects = HashMap<TabState, androidx.compose.ui.geometry.Rect>()
+    /** The pointer in window coordinates, null when it's outside the window. */
+    var pointer: androidx.compose.ui.geometry.Offset? = null
+    var windowRect = androidx.compose.ui.geometry.Rect.Zero
+    /** Hands a drag that leaves the window to Windows (WinDrop.kt), and the files of that drag. */
+    var dragOut: ((List<String>) -> Boolean)? = null
+    var draggedOut: List<String>? = null
     var searchText by mutableStateOf("")
     var searchRequest by mutableStateOf(0)
     var textFocus by mutableStateOf(false)
+    /** Menus and drop-downs that are open: keys belong to them, not to the list or dialog underneath. */
+    var popups = 0
     var gridStep by mutableStateOf(Prefs.int("gridStep", M.GRID_DEFAULT_STEP).coerceIn(0, M.GRID_ITEM_WIDTH.size - 1))
     var detailsSize by mutableStateOf(Prefs.int("detailsSize", M.DETAILS_DEFAULT_SIZE).coerceIn(0, 4))
+    /** Files on Windows' clipboard (kept in step by [watchClipboard]), and what kind of thing is there. */
     var clipboard by mutableStateOf<Clipboard?>(null)
+    var clipKind by mutableStateOf(ClipKind.None)
+    val canPaste: Boolean get() = clipboard != null || clipKind != ClipKind.None
+    /** Set while asking where a paste goes, or how to save pasted text (IncomingUi.kt). */
+    var pasteQuestion by mutableStateOf<PasteQuestion?>(null)
+    var textSave by mutableStateOf<TextSave?>(null)
+    var textSaveCommit: (() -> Unit)? = null
+    var pasteAlwaysActive by mutableStateOf(Prefs.bool("pasteAlwaysActive", false))
+    /** 分享資料夾 (Sharing.kt): the folder whose dialog is open. */
+    var shareFor by mutableStateOf<String?>(null)
     var toast by mutableStateOf<String?>(null)
     var confirmDelete by mutableStateOf<List<String>?>(null)
 
@@ -291,11 +315,13 @@ class AppState(val scope: CoroutineScope) {
     init {
         CopyEngine.onJobFinished = { job ->
             scope.launch(Dispatchers.Main) {
-                if (job.kind == OpKind.Move && job.state == JobState.Done) {
-                    job.sources.forEach { src -> tagStore.movePath(src, File(job.destDir, File(src).name).path) }
-                }
+                if (job.kind == OpKind.Move) job.results.forEach { (src, dst) -> tagStore.movePath(src, dst) }
                 allPanes().filter { !it.isVirtual && (it.location == job.destDir || job.sources.any { s -> Fs.parent(s) == it.location }) }
                     .forEach { load(it, keepSelection = true) }
+                if (job.state == JobState.Partial) {
+                    statusCenterOpen = true
+                    toast = tr("Finished; ${job.failures.size} item(s) couldn't be processed", "已完成，有 ${job.failures.size} 個項目無法處理")
+                }
                 if (job.state == JobState.Failed) toast = (if (S.zh) "無法完成：" else "Couldn't finish: ") + job.error
             }
         }
@@ -328,7 +354,7 @@ class AppState(val scope: CoroutineScope) {
         scope.launch(Dispatchers.IO) {
             val w = Fs.wslDistros(); withContext(Dispatchers.Main) { wsl = w }
             val icons = Fs.wslIconFiles().filterKeys { it in w }.mapNotNull { (name, file) ->
-                runCatching { org.jetbrains.skia.Image.makeFromEncoded(file.readBytes()).toComposeImageBitmap() }.getOrNull()?.let { name to it }
+                runCatching { org.jetbrains.skia.Image.makeFromEncoded(file.readBytes()).use { it.toComposeImageBitmap() } }.getOrNull()?.let { name to it }
             }.toMap()
             withContext(Dispatchers.Main) { wslIcons = icons }
         }
@@ -376,7 +402,7 @@ class AppState(val scope: CoroutineScope) {
     private fun settingsSnapshot(): Map<String, Any?> = mapOf(
         "theme" to theme, "layout" to layout, "sortBy" to sortBy, "sortAscending" to sortAscending,
         "showHidden" to showHidden, "showSystem" to showSystem, "trackStorage" to trackStorage, "showExtensions" to showExtensions, "showCheckboxes" to showCheckboxes, "showThumbnails" to showThumbnails,
-        "confirmDelete" to confirmDeleteAlways, "openFoldersInNewTab" to openFoldersInNewTab, "dragDelayMs" to dragDelayMs, "dragNeedsAlt" to dragNeedsAlt, "continueSession" to continueSession,
+        "confirmDelete" to confirmDeleteAlways, "openFoldersInNewTab" to openFoldersInNewTab, "dragDelayMs" to dragDelayMs, "dragNeedsAlt" to dragNeedsAlt, "pasteAlwaysActive" to pasteAlwaysActive, "continueSession" to continueSession,
         "w.quickAccess" to showQuickAccessWidget, "w.drives" to showDrivesWidget, "w.network" to showNetworkWidget,
         "w.tags" to showTagsWidget, "w.recent" to showRecentWidget, "w.storage" to showStorageWidget, "showToolbar" to showToolbar, "cardShadow" to cardShadow,
         "searchRegex" to searchRegex, "searchCase" to searchCase, "indexRoots" to indexRoots.joinToString(SEP),
@@ -779,6 +805,8 @@ class AppState(val scope: CoroutineScope) {
 
     /** Long jobs with a card in the File operations center (deleting, emptying the bin); copies and moves use CopyEngine. */
     val opTasks = mutableStateListOf<OpTask>()
+    /** A copy or another long job is going on (memory isn't trimmed meanwhile). */
+    fun busyWithFiles() = opTasks.isNotEmpty() || CopyEngine.jobs.any { it.state == JobState.Queued || it.state == JobState.Running }
 
     /** Shows a progress card while [block] runs; the center opens at once, or only if the job is still going after a moment. */
     fun runTask(title: String, openNow: Boolean, block: suspend (OpTask) -> Unit) {
@@ -913,6 +941,8 @@ class AppState(val scope: CoroutineScope) {
     val aiChat by lazy { AiChat(scope, this) }
     var flowRun by mutableStateOf<FlowRunState?>(null)
     var flowPrompt by mutableStateOf<FlowPrompt?>(null)
+    /** Keys of the open shortcut window (save, run, undo); they work while typing too. */
+    var dialogKeys: ((androidx.compose.ui.input.key.KeyEvent) -> Boolean)? = null
 
     /** Runs a shortcut on the selection (or the open folder); asks for its parameters first. */
     fun runFlow(flow: Flow, dryRun: Boolean = false) {
@@ -924,14 +954,17 @@ class AppState(val scope: CoroutineScope) {
             val ask: suspend (FlowPrompt) -> String? = { q -> withContext(Dispatchers.Main) { flowPrompt = q }; q.answer.await() }
             val log: (String) -> Unit = { line -> scope.launch(Dispatchers.Main) { state.log.add(line) } }
             try {
-                // Parameters: asked one by one, defaults filled in.
+                // Parameters: asked together, defaults filled in.
                 val params = LinkedHashMap<String, String>()
                 val pre = FlowRun(this@AppState, flow, input, params, dryRun, ask, log)
-                for (prm in flow.params) {
-                    params[prm.id] = ask(FlowPrompt("input", prm.label.ifEmpty { prm.id }, emptyList(), pre.expand(prm.default), kotlinx.coroutines.CompletableDeferred()))
+                if (flow.params.isNotEmpty()) {
+                    val fields = flow.params.map { FlowParam(it.id, it.label, it.type, pre.expand(it.default)) }
+                    val got = ask(FlowPrompt("form", flow.name, emptyList(), "", kotlinx.coroutines.CompletableDeferred(), fields))?.split(FlowPrompt.SEP)
                         ?: throw FlowStopped(if (S.zh) "已取消" else "Cancelled")
+                    fields.forEachIndexed { i, f -> params[f.id] = got.getOrElse(i) { f.default } }
                 }
                 val run = FlowRun(this@AppState, flow, input, params, dryRun, ask, log)
+                run.onStep = { n, label -> scope.launch(Dispatchers.Main) { state.step = n; state.stepLabel = label } }
                 withContext(Dispatchers.IO) { run.runSteps(flow.steps) }
                 state.result = run.items
                 state.outcome = S.flowDone
@@ -1044,6 +1077,9 @@ class AppState(val scope: CoroutineScope) {
     fun closeTopDialog(): Boolean {
         when {
             quickLook != null -> quickLook = null
+            pasteQuestion != null -> pasteQuestion = null
+            textSave != null -> textSave = null
+            shareFor != null -> shareFor = null
             shortcutsOpen -> shortcutsOpen = false
             confirmDelete != null -> confirmDelete = null
             confirmEmptyRecycle -> confirmEmptyRecycle = false
@@ -1067,7 +1103,7 @@ class AppState(val scope: CoroutineScope) {
     }
 
     /** A dialog is open: the file list's own keys stay off. */
-    val dialogOpen: Boolean get() = flowsOpen || flowPrompt != null || deleteReport != null || batchRenameFor != null || metadataFor != null || shortcutsOpen || confirmEmptyRecycle || gitApplyPatchFor != null || gitCreatePatchOpen ||
+    val dialogOpen: Boolean get() = pasteQuestion != null || textSave != null || shareFor != null || flowsOpen || flowPrompt != null || deleteReport != null || batchRenameFor != null || metadataFor != null || shortcutsOpen || confirmEmptyRecycle || gitApplyPatchFor != null || gitCreatePatchOpen ||
         gitBranchDialog || cloneDialogOpen || cleanPlan != null || tagEditorFor != null || customizeToolbarOpen || settingsOpen
     /** 套用修補檔: the patch to start with ("" = choose one in the dialog); null = closed. */
     var gitApplyPatchFor by mutableStateOf<String?>(null)
@@ -1290,23 +1326,94 @@ class AppState(val scope: CoroutineScope) {
         if (cut && tab.isRecycleBin) return
         val sel = tab.selection.toList().filter { !cut || !isNetworkPlace(it) }
         if (sel.isEmpty()) return
-        clipboard = Clipboard(sel, cut)
+        putFiles(sel, cut)
         toast = if (S.zh) "已${if (cut) "剪下" else "複製"} ${sel.size} 個項目" else "${sel.size} item${if (sel.size == 1) "" else "s"} ${if (cut) "cut" else "copied"}"
     }
 
-    fun paste() {
-        val clip = clipboard ?: return
-        if (!canCreateHere) return
-        CopyEngine.submit(if (clip.cut) OpKind.Move else OpKind.Copy, clip.paths, tab.location)
-        statusCenterOpen = true
-        if (clip.cut) clipboard = null
+    /** Puts files on Windows' clipboard, so Explorer and other programs can paste them too. */
+    fun putFiles(paths: List<String>, cut: Boolean) {
+        clipboard = Clipboard(paths, cut); clipKind = ClipKind.Files
+        if (WinClipboard.active) scope.launch(Dispatchers.IO) { WinClipboard.setFiles(paths, cut) }
     }
 
-    fun dropFiles(paths: List<String>, folder: String, move: Boolean) {
-        val valid = paths.filter { !isNetworkPlace(it) && !it.equals(folder, true) && !folder.startsWith(it.trimEnd('\\') + "\\", true) }
-        if (valid.isEmpty()) return
-        CopyEngine.submit(if (move) OpKind.Move else OpKind.Copy, valid, folder)
+    /** The menu and toolbar button: into the active pane. Ctrl+V looks at the pointer ([pasteHere]). */
+    fun paste() = pasteHere(tab.takeIf { canCreateHere })
+
+    /** Follows what other programs copy: a cheap counter is checked, the clipboard is read only when it changed. */
+    fun watchClipboard() {
+        scope.launch(Dispatchers.IO) {
+            var last = 0
+            while (isActive) {
+                val now = Win32.clipboardSequence()
+                if (now != last) {
+                    last = now
+                    delay(80)   // let the program that is copying finish
+                    val kind = WinClipboard.kind()
+                    val files = if (kind == ClipKind.Files) WinClipboard.read() as? Incoming.FileList else null
+                    withContext(Dispatchers.Main) { clipKind = kind; clipboard = files?.let { Clipboard(it.paths, it.cut) } }
+                }
+                delay(400)
+            }
+        }
+    }
+
+    /** Copies or moves into [folder]; false when there was nothing to do. [cleanup] runs when the files are in place. */
+    fun dropFiles(paths: List<String>, folder: String, move: Boolean, cleanup: (() -> Unit)? = null): Boolean {
+        val valid = paths.filter { !isNetworkPlace(it) && !it.equals(folder, true) && !folder.startsWith(it.trimEnd('\\') + "\\", true) && !(move && Fs.parent(it).equals(folder.trimEnd('\\'), true)) }
+        if (valid.isEmpty()) return false
+        CopyEngine.submit(if (move) OpKind.Move else OpKind.Copy, valid, folder, cleanup = cleanup)
         statusCenterOpen = true
+        return true
+    }
+
+    /** Reads the folders on screen again (something outside may have changed them). */
+    fun refreshShown() {
+        listOfNotNull(currentTab.left, currentTab.right).filter { !it.isVirtual && it.renaming == null && !it.loading }.forEach { reloadQuietly(it) }
+    }
+
+    /** A new listing without the "loading" state or a lost scroll position; nothing happens when nothing changed. */
+    private fun reloadQuietly(t: TabState) {
+        val path = t.location
+        val before = t.raw
+        scope.launch {
+            val fresh = withContext(Dispatchers.IO) { runCatching { Fs.list(path) }.getOrNull() } ?: return@launch
+            if (t.location != path || t.loading || t.renaming != null || t.raw !== before) return@launch
+            if (fresh.size == before.size && withContext(Dispatchers.Default) { val old = before.associateBy { it.path }; fresh.all { f -> old[f.path]?.let { it.size == f.size && it.modified == f.modified && it.isDir == f.isDir && it.hidden == f.hidden } == true } }) return@launch
+            t.raw = fresh
+            t.error = null
+            if (t.selection.isNotEmpty()) { val names = fresh.mapTo(HashSet()) { it.path }; t.selection = t.selection.filterTo(LinkedHashSet()) { it in names } }
+        }
+    }
+
+    /**
+     * Changes made by other programs show up by themselves. Local fixed drives are watched; removable drives
+     * are not (an open watch would block "safely remove") and, like network folders, refresh when the window
+     * comes back to the front.
+     */
+    fun watchFolders() {
+        scope.launch {
+            snapshotFlow { listOfNotNull(currentTab.left, currentTab.right).map { it.location }.filter { !it.startsWith("::") && !NetworkFs.isUnc(it) }.toSet() }.collectLatest { dirs ->
+                withContext(Dispatchers.IO) {
+                    while (!CopyEngine.disksLoaded) delay(300)
+                    val watch = dirs.filter { !CopyEngine.isUsb(it) }
+                    if (watch.isEmpty()) return@withContext
+                    runCatching {
+                        java.nio.file.FileSystems.getDefault().newWatchService().use { ws ->
+                            val K = java.nio.file.StandardWatchEventKinds.ENTRY_CREATE to java.nio.file.StandardWatchEventKinds.ENTRY_DELETE
+                            watch.forEach { d -> runCatching { java.nio.file.Paths.get(d).register(ws, K.first, K.second, java.nio.file.StandardWatchEventKinds.ENTRY_MODIFY) } }
+                            while (isActive) {
+                                val key = runInterruptible { ws.take() }
+                                key.pollEvents(); key.reset()
+                                // A burst (an unzip, a build) becomes one refresh, at most about two a second.
+                                delay(500)
+                                while (true) { val k = ws.poll() ?: break; k.pollEvents(); k.reset() }
+                                withContext(Dispatchers.Main) { refreshShown() }
+                            }
+                        }
+                    }.onFailure { if (it is CancellationException) throw it }
+                }
+            }
+        }
     }
 
     fun newFolder() {
@@ -1372,7 +1479,9 @@ class AppState(val scope: CoroutineScope) {
         if (permanent) { safeDelete(paths, toRecycleBin = false); return }
         runTask(if (S.zh) "正在移到資源回收筒" else "Moving to the Recycle Bin", openNow = false) { task ->
             val failed = withContext(Dispatchers.IO) {
+                task.canCancel = true
                 paths.filterIndexed { i, p ->
+                    if (task.cancelled) return@filterIndexed false
                     task.detail = Fs.displayName(p)
                     if (paths.size > 1) task.fraction = i.toFloat() / paths.size
                     !Fs.recycle(listOf(p)) && File(p).exists()
@@ -1391,25 +1500,59 @@ class AppState(val scope: CoroutineScope) {
     var deleteReport by mutableStateOf<DeleteReport?>(null)
     /** Progress of an inside-out delete, for the status bar. */
     var deleteBusy by mutableStateOf<String?>(null)
+    /** Deletes run one after another; a second one waits instead of being ignored. */
+    private val deleteTurn = kotlinx.coroutines.sync.Mutex()
+
+    /** What a copy or move left behind, once more as administrator (Windows asks first). */
+    fun retryAsAdmin(job: CopyJob) {
+        val left = job.failures.toList()
+        if (left.isEmpty()) return
+        runTask(tr("Continuing as administrator", "以系統管理員身分繼續"), openNow = true) { task ->
+            task.detail = tr("Waiting for Windows' approval…", "等待 Windows 授權…")
+            val r = withContext(Dispatchers.IO) { Elevated.run(Elevated.copyScript(left.map { it.src to it.dst }, job.kind == OpKind.Move)) }
+            if (r == Elevated.Outcome.Declined) { toast = tr("Administrator approval was declined", "未取得系統管理員同意"); return@runTask }
+            if (r == Elevated.Outcome.Done) { CopyEngine.jobs.remove(job); job.cleanup?.invoke(); toast = tr("The remaining items are done", "其餘項目已完成") }
+            else toast = tr("Some items still couldn't be processed", "仍有項目無法處理")
+            refreshShown()
+        }
+    }
+
+    fun deleteAsAdmin(paths: List<String>) {
+        if (paths.isEmpty()) return
+        runTask(tr("Deleting as administrator", "以系統管理員身分刪除"), openNow = true) { task ->
+            task.detail = tr("Waiting for Windows' approval…", "等待 Windows 授權…")
+            val r = withContext(Dispatchers.IO) { Elevated.run(Elevated.deleteScript(paths)) }
+            val left = withContext(Dispatchers.IO) { paths.filter { java.nio.file.Files.exists(java.nio.file.Paths.get(it), java.nio.file.LinkOption.NOFOLLOW_LINKS) } }
+            if (r == Elevated.Outcome.Declined) toast = tr("Administrator approval was declined", "未取得系統管理員同意")
+            else if (left.isEmpty()) { tagStore.clear(paths); toast = S.deletedN(paths.size) }
+            else deleteReport = DeleteReport(1, left, left.map { SafeDelete.Failure(it, tr("Couldn't be deleted even as administrator (in use, or protected by Windows)", "以系統管理員身分仍無法刪除（使用中或受 Windows 保護）")) })
+            refreshRecentIfShown(paths)
+            refreshShown(); refreshRecycleInfo()
+        }
+    }
 
     /** Deletes files first, deepest folders first (SafeDelete); lists what is left and why. */
     fun safeDelete(paths: List<String>, toRecycleBin: Boolean) {
-        if (paths.isEmpty() || deleteBusy != null) return
+        if (paths.isEmpty()) return
         val t = tab
         statusCenterOpen = true
-        deleteBusy = S.deleting(0)
         val title = if (toRecycleBin) (if (S.zh) "正在移到資源回收筒" else "Moving to the Recycle Bin") else (if (S.zh) "正在刪除" else "Deleting files")
         runTask(title, openNow = true) { task ->
+            task.canCancel = true
+            task.detail = tr("Waiting for another delete to finish…", "等待前一個刪除完成…")
+            deleteTurn.lock()
+            val r = try {
+            deleteBusy = S.deleting(0)
             task.detail = if (S.zh) "正在計算項目…" else "Counting items…"
             val total = withContext(Dispatchers.IO) { SafeDelete.count(paths) }
-            val r = withContext(Dispatchers.IO) {
-                SafeDelete.deleteTree(paths, toRecycleBin) { n ->
+            withContext(Dispatchers.IO) {
+                SafeDelete.deleteTree(paths, toRecycleBin, cancelled = { task.cancelled }) { n ->
                     task.fraction = if (total > 0) (n.toFloat() / total).coerceAtMost(1f) else null
                     task.detail = if (S.zh) "已處理 $n / $total 個項目" else "$n of $total items"
                     deleteBusy = S.deleting(n)
                 }
             }
-            deleteBusy = null
+            } finally { deleteBusy = null; deleteTurn.unlock() }
             tagStore.clear(paths.filter { !File(it).exists() })
             refreshRecentIfShown(paths)
             allPanes().filter { p -> !p.isVirtual && (p === t || paths.any { Fs.parent(it).equals(p.location, true) }) }.forEach { load(it, keepSelection = true) }
@@ -1446,7 +1589,7 @@ class AppState(val scope: CoroutineScope) {
         toast = if (S.zh) "正在壓縮…" else "Compressing…"
         scope.launch {
             val r = withContext(Dispatchers.IO) { runCatching { FsExtra.compress(sel, zip) } }
-            toast = r.fold({ if (S.zh) "已建立 ${zip.name}" else "Created ${zip.name}" }, { (if (S.zh) "壓縮失敗：" else "Compress failed: ") + it.message })
+            toast = r.fold({ skipped -> (if (S.zh) "已建立 ${zip.name}" else "Created ${zip.name}") + if (skipped.isEmpty()) "" else tr(" · ${skipped.size} could not be read: ", "，有 ${skipped.size} 個讀不到：") + skipped.take(3).joinToString { File(it).name } }, { (if (S.zh) "壓縮失敗：" else "Compress failed: ") + it.message })
             load(t, keepSelection = true)
         }
     }

@@ -2,7 +2,7 @@
 
 [繁體中文](USER-GUIDE.zh-TW.md) | English · [README](../README.en.md) · [Changelog](../CHANGELOG.en.md)
 
-This guide describes the current source (default build version `1.3.0`). Older published versions may lack some features. Images are existing repository screenshots for identifying controls; appearance varies by version and settings.
+This guide describes the current source (default build version `1.5.0`). Older published versions may lack some features. Images are existing repository screenshots for identifying controls; appearance varies by version and settings.
 
 ## 1. Install and start
 
@@ -38,10 +38,15 @@ Home provides widgets such as quick access, drives, and tags. Choose visible wid
 ## 4. Select, copy, move, and delete
 
 1. Click an item. Hold Ctrl to select multiple items, Shift for a range, or press `Ctrl+A` to select all. Selection checkboxes can be enabled in Settings.
-2. Press `Ctrl+C` to copy or `Ctrl+X` to cut, navigate to the destination, and press `Ctrl+V`.
-3. Check progress and any options shown for conflicting names. Try a small selection first when planning a large operation.
+2. Press `Ctrl+C` to copy or `Ctrl+X` to cut, navigate to the destination, and press `Ctrl+V`. The clipboard is shared with Windows, so files copied in Explorer can be pasted too.
+   - Pasting goes to the pane or tab under the pointer. With the pointer elsewhere and several folders open, the app asks where; a setting always uses the active pane instead.
+   - For text, it asks for a name and format (Markdown, TXT, HTML, JSON, CSV, XML, YAML).
+   - You can also drag from the desktop, a browser, mail attachments and so on to a pane, folder or tab; the edge of a pane opens a split.
+3. Check progress and any options shown for conflicting names. Try a small selection first when planning a large operation. Files without permission or in use are skipped and listed on the job card, where you can retry them or continue as administrator; everything else is finished.
 4. Delete through the toolbar or context menu. Recycling depends on the location and Windows support. `Shift+Delete` permanently deletes items without sending them to the Recycle Bin.
 5. Press `Ctrl+Alt+R` to open the Recycle Bin, select items, and use Restore. Within the Recycle Bin, `Ctrl+Z` restores selected items; it is not a general undo for all file operations.
+
+**Share a folder on the network:** right-click it, choose "Share on the network…", then pick the accounts and whether they may change files; Windows asks for administrator rights. Other PCs open `\\computer\share` and sign in with that account's password (accounts without a password can't sign in over the network). Connections are always encrypted and need Windows 8 or later. The same window stops sharing.
 
 Safe deletion and cleanup tools may permanently remove data. Check the target and on-screen explanation before running them, and keep backups of important files.
 
@@ -90,8 +95,23 @@ Spaces combine conditions; `|` means OR and `!` excludes a condition. Quote text
 
 Keyboard shortcuts bind keys to commands. Shortcut workflows automate a sequence of actions.
 
-1. Press `Ctrl+Alt+S` to open Manage shortcuts. Create a workflow or import a `.fkflow.json` file.
-2. Add inputs and actions in the step editor, or switch to JSON. Each step can pass its output to the next step.
+**Use one:** select files, right-click and choose Shortcuts; the menu lists only those that suit the selection. A shortcut with settings shows a form first; press `Enter` to run it, then Show here to go to the result.
+
+**Video to GIF:** right-click a video → Shortcuts → Video to GIF.
+
+| Setting | Meaning |
+| --- | --- |
+| Start | Seconds, or minutes and seconds such as `1:30` |
+| Length | Seconds; empty means to the end of the video |
+| Width | Only makes the picture smaller, never larger |
+| Frames per second | 10–15 is usually smooth enough |
+
+The GIF is placed next to the video and never overwrites a file with the same name. GIFs are usually much larger than the video; for a smaller one, reduce the length, width or frames per second.
+
+**Edit one:**
+
+1. Press `Ctrl+Alt+S` to open Manage shortcuts. Create a workflow or import a `.fkflow.json` file. Search on the left; double-click to run.
+2. Add inputs and actions in the step editor, or switch to JSON. Drag the grip on the left of a card to reorder; point between two cards to insert a step; `Ctrl+Z` / `Ctrl+Y` undo and redo, `Ctrl+S` saves, `Ctrl+Enter` runs. Each step can pass its output to the next step.
 3. Example: get selected files → filter `ext:jpg;png` → copy to a chosen folder.
 4. Use Dry run to inspect logs and data flow, then check the source, destination, and parameters before running normally. Dry runs skip file/system-changing actions but can still perform reads and HTTP GET requests; they are not fully offline simulations.
 5. Save the workflow for reuse and run it through a key binding or the toolbar. See the [shortcut reference](SHORTCUTS-SPEC.md) for the format and actions.

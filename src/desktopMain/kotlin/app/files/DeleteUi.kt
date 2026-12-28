@@ -51,6 +51,7 @@ fun DeleteProblemDialog(s: AppState, r: DeleteReport) {
                 } else {
                     DialogButton(S.retry, primary = true) { s.deleteReport = null; s.safeDelete(r.failures.map { it.path }.filter { java.io.File(it).exists() }.ifEmpty { r.paths }, toRecycleBin = false) }
                 }
+                DialogButton(tr("Delete as administrator", "以系統管理員刪除"), primary = false) { s.deleteReport = null; s.deleteAsAdmin(if (r.stage == 0) r.paths else r.failures.map { it.path }) }
                 Spacer(Modifier.weight(1f))
                 DialogButton(if (r.stage == 0) (if (S.zh) "取消" else "Cancel") else S.close, primary = false) { s.deleteReport = null }
             }

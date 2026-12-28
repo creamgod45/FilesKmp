@@ -16,8 +16,10 @@ import kotlin.time.Duration.Companion.milliseconds
 /** OS-protected item: System attribute, or a "$" name ($Recycle.Bin, $WinREAgent, …). */
 fun isSystemItem(systemAttr: Boolean, name: String?) = systemAttr || name?.startsWith("$") == true
 
-class FileItem(
-    val path: String,
+class FileItem private constructor(
+    /** The folder with its closing "\\", shared by everything listed in it; the whole path when [whole]. */
+    private val base: String,
+    private val whole: Boolean,
     val name: String,
     val isDir: Boolean,
     val size: Long,
@@ -30,6 +32,18 @@ class FileItem(
     /** Shown in the 類型 column instead of the file type (network servers, shares, exports). */
     val typeLabel: String? = null,
 ) {
+    constructor(path: String, name: String, isDir: Boolean, size: Long, modified: Long, created: Long, hidden: Boolean, system: Boolean = false, typeLabel: String? = null) :
+        this(path, true, name, isDir, size, modified, created, hidden, system, typeLabel)
+
+    /** Built when asked for: a folder of 100,000 files keeps the folder's path once, not 100,000 times. */
+    val path: String get() = if (whole) base else base + name
+
+    companion object {
+        /** An entry of the folder [prefix] (which ends in "\\"). */
+        fun inFolder(prefix: String, name: String, isDir: Boolean, size: Long, modified: Long, created: Long, hidden: Boolean, system: Boolean) =
+            FileItem(prefix, false, name, isDir, size, modified, created, hidden, system, null)
+    }
+
     val ext: String get() = if (isDir) "" else name.substringAfterLast('.', "").lowercase()
     val typeName: String
         get() = when {
@@ -178,7 +192,7 @@ object Fs {
             }
         }
         // Native directory read first (FastDir); the JDK's per-file stat only when that isn't available.
-        val native = FastDir.available && FastDir.forEach(dir, cancelled) { add(FastDir.toItem(dir, it)) }
+        val native = FastDir.available && FastDir.folderPrefix(dir).let { prefix -> FastDir.forEach(dir, cancelled) { add(FastDir.toItem(prefix, it)) } }
         if (!native) {
             if (FastDir.available && !File(dir).isDirectory) throw java.io.FileNotFoundException(dir)
             Files.newDirectoryStream(Paths.get(dir)).use { stream ->
@@ -232,11 +246,16 @@ object Fs {
             SortBy.DateModified -> compareBy { it.modified }
             SortBy.DateCreated -> compareBy { it.created }
             SortBy.Size -> compareBy { it.size }
-            SortBy.Type -> compareBy<FileItem, String>(String.CASE_INSENSITIVE_ORDER) { it.typeName }
+            SortBy.Type -> {
+                // One name per kind, instead of a new string for every comparison.
+                val names = HashMap<String, String>()
+                val order = String.CASE_INSENSITIVE_ORDER
+                Comparator { a, b -> order.compare(a.typeLabel ?: names.getOrPut(if (a.isDir) "/" else a.ext) { a.typeName }, b.typeLabel ?: names.getOrPut(if (b.isDir) "/" else b.ext) { b.typeName }) }
+            }
         }
         val ordered = if (ascending) cmp else cmp.reversed()
         // Folders first (the original's default: not mixed, files not first).
-        return items.sortedWith(compareBy<FileItem> { !it.isDir }.then(ordered))
+        return items.sortedWith { a, b -> if (a.isDir != b.isDir) (if (a.isDir) -1 else 1) else ordered.compare(a, b) }
     }
 
     /** Drives, each queried in parallel with its own time limit so a sleeping or offline disk can't hold up the rest. */
@@ -397,16 +416,19 @@ object Fs {
         Regex("%([^%\\\\/:*?\"<>|\\r\\n]+)%").replace(text) { m -> env(m.groupValues[1]) ?: m.value }
 
     fun open(path: String) {
-        try {
-            ProcessBuilder("cmd.exe", "/c", "start", "\"\"", path).start()
-        } catch (_: Exception) {
+        // Off the UI thread: ShellExecute can wait for a slow program or a security prompt.
+        Thread.ofPlatform().daemon().start {
+            // No program for this type: Windows' "Open with" window.
+            if (Win32.shellOpen(path) == 31L) Win32.shellOpen(path, "openas")
         }
     }
 
     fun openInTerminal(dir: String) {
         try {
-            ProcessBuilder("cmd.exe", "/c", "start", "wt.exe", "-d", dir).start()
+            // The folder is passed as the working folder, never as part of a command line.
+            ProcessBuilder("wt.exe", "-d", ".").directory(File(dir)).start()
         } catch (_: Exception) {
+            runCatching { ProcessBuilder("cmd.exe", "/c", "start", "powershell.exe").directory(File(dir)).start() }
         }
     }
 

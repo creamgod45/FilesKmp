@@ -38,15 +38,16 @@ class IndexRoot(val root: String) {
     private var mtime = LongArray(1 shl 12)
     private var ctime = LongArray(1 shl 12)
     private var chars = CharArray(1 shl 16)
-    private var lower = CharArray(1 shl 16)
     private var charCount = 0
     var count = 0; private set
     var deleted = 0; private set
     // Directories: id → full path, its entry index and its children (for watch updates).
     private val dirPath = ArrayList<String>()
     private val dirEntry = ArrayList<Int>()
-    private val dirChildren = ArrayList<MutableList<Int>>()
-    private val dirByPath = HashMap<String, Int>()
+    private var firstChild = IntArray(1 shl 8)   // a folder's newest entry, -1 when empty …
+    private var nextSibling = IntArray(1 shl 12) // … and the one before it, so no list objects per folder
+    // Case-insensitive, so the keys are the strings of [dirPath] themselves and not lower-case copies.
+    private val dirByPath = java.util.TreeMap<String, Int>(String.CASE_INSENSITIVE_ORDER)
 
     @Volatile var builtAt = 0L; internal set
     @Volatile var buildMs = 0L; internal set
@@ -55,14 +56,31 @@ class IndexRoot(val root: String) {
 
     private fun addDir(path: String, entry: Int): Int {
         val id = dirPath.size
-        dirPath.add(path); dirEntry.add(entry); dirChildren.add(ArrayList()); dirByPath[path.lowercase()] = id
+        dirPath.add(path); dirEntry.add(entry); dirByPath[path] = id
+        if (id == firstChild.size) firstChild = firstChild.copyOf(id * 2)
+        firstChild[id] = -1
         return id
     }
 
     private fun grow() {
-        val n = parent.size * 2
-        parent = parent.copyOf(n); nameOff = nameOff.copyOf(n); nameLen = nameLen.copyOf(n); flags = flags.copyOf(n)
+        val n = parent.size + (parent.size shr 1) + 64
+        parent = parent.copyOf(n); nameOff = nameOff.copyOf(n); nameLen = nameLen.copyOf(n); flags = flags.copyOf(n); nextSibling = nextSibling.copyOf(n)
         size = size.copyOf(n); mtime = mtime.copyOf(n); ctime = ctime.copyOf(n)
+    }
+
+    private fun link(dirId: Int, i: Int) { nextSibling[i] = firstChild[dirId]; firstChild[dirId] = i }
+    private inline fun children(dirId: Int, visit: (Int) -> Unit) { var i = firstChild[dirId]; while (i >= 0) { val next = nextSibling[i]; visit(i); i = next } }
+
+    /** The columns grow by doubling: cut them to size (plus a little for changes) once the index is complete. */
+    private fun trimToSize() = lock.write {
+        val n = count + count / 32 + 64
+        if (n < parent.size) {
+            parent = parent.copyOf(n); nameOff = nameOff.copyOf(n); nameLen = nameLen.copyOf(n); flags = flags.copyOf(n); nextSibling = nextSibling.copyOf(n)
+            size = size.copyOf(n); mtime = mtime.copyOf(n); ctime = ctime.copyOf(n)
+        }
+        val c = charCount + charCount / 32 + 1024
+        if (c < chars.size) chars = chars.copyOf(c)
+        dirPath.trimToSize(); dirEntry.trimToSize()
     }
 
     /** Adds one entry under directory [dirId]; returns the new directory id for folders, else -1. Caller holds the write lock. */
@@ -71,10 +89,9 @@ class IndexRoot(val root: String) {
         val n = e.name.length
         if (charCount + n > chars.size) {
             val cap = maxOf(chars.size * 2, charCount + n)
-            chars = chars.copyOf(cap); lower = lower.copyOf(cap)
+            chars = chars.copyOf(cap)
         }
         e.name.toCharArray(chars, charCount, 0, n)
-        for (k in 0 until n) lower[charCount + k] = Character.toLowerCase(chars[charCount + k])
         val i = count++
         parent[i] = dirId; nameOff[i] = charCount; nameLen[i] = n; charCount += n
         var f = 0
@@ -82,7 +99,7 @@ class IndexRoot(val root: String) {
         if (e.attributes and 0x2 != 0) f = f or 4
         if (isSystemItem(e.attributes and 0x4 != 0, e.name)) f = f or 8
         flags[i] = f.toByte(); size[i] = e.size; mtime[i] = e.modified; ctime[i] = e.created
-        dirChildren[dirId].add(i)
+        link(dirId, i)
         return if (e.isDir && !e.isReparse) addDir(childPath(dirId, e.name), i) else -1
     }
 
@@ -120,6 +137,7 @@ class IndexRoot(val root: String) {
         }
         done.await()
         pool.shutdownNow()
+        trimToSize()
         builtAt = System.currentTimeMillis()
         buildMs = builtAt - started
         progress(count)
@@ -129,7 +147,7 @@ class IndexRoot(val root: String) {
     fun search(q: SearchQuery, caseSensitive: Boolean, under: String?, limit: Int, cancelled: () -> Boolean): List<FileItem> = lock.read {
         val n = count
         val prefix = under?.trimEnd('\\')?.lowercase()?.let { "$it\\" }
-        val underDir = under?.let { dirByPath[it.trimEnd('\\').lowercase().let { p -> if (p.endsWith(":")) "$p\\" else p }] }
+        val underDir = under?.let { dirByPath[it.trimEnd('\\').let { p -> if (p.endsWith(":")) "$p\\" else p }] }
         // Folders inside [under]: an entry is in scope when its parent folder is one of them.
         val inScope: BooleanArray? = if (prefix == null || underDir == 0) null else BooleanArray(dirPath.size).also { arr ->
             for (d in dirPath.indices) { val p = dirPath[d].lowercase(); if (p == prefix.dropLast(1) || p.startsWith(prefix)) arr[d] = true }
@@ -138,6 +156,8 @@ class IndexRoot(val root: String) {
         val found = AtomicInteger(0)
         val results = (0 until parts).toList().parallelStream().map { part ->
             val out = ArrayList<Int>()
+            // Names are lower-cased here, one at a time into the same buffer, instead of keeping a second copy of them all.
+            var low = CharArray(260)
             var i = part * (n / parts)
             val end = if (part == parts - 1) n else (part + 1) * (n / parts)
             while (i < end && found.get() < limit) {
@@ -145,8 +165,14 @@ class IndexRoot(val root: String) {
                 val f = flags[i].toInt()
                 if (f and 2 == 0 && (inScope == null || inScope[parent[i]])) {
                     val idx = i
+                    val off = nameOff[i]; val len = nameLen[i]
+                    if (!caseSensitive) {
+                        if (len > low.size) low = CharArray(len * 2)
+                        for (k in 0 until len) { val ch = chars[off + k]; low[k] = if (ch.code < 128) (if (ch in 'A'..'Z') ch + 32 else ch) else Character.toLowerCase(ch) }
+                    }
+                    val name = CharBuffer.wrap(chars, off, len)
                     val c = SearchQuery.Candidate(
-                        CharBuffer.wrap(chars, nameOff[i], nameLen[i]), if (caseSensitive) CharBuffer.wrap(chars, nameOff[i], nameLen[i]) else CharBuffer.wrap(lower, nameOff[i], nameLen[i]),
+                        name, if (caseSensitive) name else CharBuffer.wrap(low, 0, len),
                         f and 1 != 0, size[i], mtime[i], ctime[i]) { pathOf(idx) }
                     if (q.matches(c)) { out += i; found.incrementAndGet() }
                 }
@@ -164,10 +190,10 @@ class IndexRoot(val root: String) {
 
     private fun find(path: String): Pair<Int, Int>? {
         val parentPath = path.substringBeforeLast('\\').let { if (it.endsWith(":")) "$it\\" else it }
-        val dirId = dirByPath[parentPath.lowercase()] ?: return null
+        val dirId = dirByPath[parentPath] ?: return null
         val name = path.substringAfterLast('\\')
-        val i = dirChildren[dirId].firstOrNull { flags[it].toInt() and 2 == 0 && nameLen[it] == name.length && String(chars, nameOff[it], nameLen[it]).equals(name, true) }
-        return i?.let { dirId to it }
+        children(dirId) { if (flags[it].toInt() and 2 == 0 && nameLen[it] == name.length && String(chars, nameOff[it], nameLen[it]).equals(name, true)) return dirId to it }
+        return null
     }
 
     /** A file or folder appeared (created, or moved / renamed in). Folders are read whole. */
@@ -177,7 +203,7 @@ class IndexRoot(val root: String) {
         val e = statEntry(path, name) ?: return
         val newDirs = lock.write {
             find(path)?.let { (_, i) -> flags[i] = (flags[i].toInt() or 2).toByte(); deleted++ }
-            val dirId = dirByPath[parentPath.lowercase()] ?: return
+            val dirId = dirByPath[parentPath] ?: return
             listOfNotNull(addEntry(dirId, e).takeIf { it >= 0 })
         }
         // A folder moved in brings its contents with it.
@@ -206,7 +232,7 @@ class IndexRoot(val root: String) {
         val (_, i) = find(path) ?: return@write
         fun drop(idx: Int) {
             flags[idx] = (flags[idx].toInt() or 2).toByte(); deleted++
-            if (flags[idx].toInt() and 1 != 0) dirByPath[pathOf(idx).lowercase()]?.let { d -> dirChildren[d].forEach { drop(it) }; dirByPath.remove(dirPath[d].lowercase()) }
+            if (flags[idx].toInt() and 1 != 0) dirByPath[pathOf(idx)]?.let { d -> children(d) { drop(it) }; dirByPath.remove(dirPath[d]) }
         }
         drop(i)
     }
@@ -243,7 +269,7 @@ class IndexRoot(val root: String) {
                 val r = IndexRoot(o.readUTF())
                 r.builtAt = o.readLong()
                 val dirs = o.readInt()
-                r.dirPath.clear(); r.dirEntry.clear(); r.dirChildren.clear(); r.dirByPath.clear()
+                r.dirPath.clear(); r.dirEntry.clear(); r.dirByPath.clear()
                 repeat(dirs) { r.addDir(o.readUTF(), o.readInt()) }
                 val n = o.readInt()
                 while (r.parent.size < n) r.grow()
@@ -256,17 +282,17 @@ class IndexRoot(val root: String) {
                     for (k in 0 until len) sb[k] = o.readChar()
                     val name = String(sb, 0, len)
                     r.lock.write {
-                        if (r.charCount + len > r.chars.size) { val cap = maxOf(r.chars.size * 2, r.charCount + len); r.chars = r.chars.copyOf(cap); r.lower = r.lower.copyOf(cap) }
+                        if (r.charCount + len > r.chars.size) { val cap = maxOf(r.chars.size * 2, r.charCount + len); r.chars = r.chars.copyOf(cap) }
                         name.toCharArray(r.chars, r.charCount, 0, len)
-                        for (k in 0 until len) r.lower[r.charCount + k] = Character.toLowerCase(r.chars[r.charCount + k])
                         val i = r.count++
                         r.parent[i] = p; r.nameOff[i] = r.charCount; r.nameLen[i] = len; r.charCount += len
                         r.flags[i] = fl; r.size[i] = sz; r.mtime[i] = mt; r.ctime[i] = ct
-                        if (p in r.dirChildren.indices) r.dirChildren[p].add(i)
+                        if (p in r.dirPath.indices) r.link(p, i)
                         if (fl.toInt() and 1 != 0) entryOfDirPath[r.childPath(p, name).lowercase()] = i
                     }
                 }
                 for (d in r.dirPath.indices) entryOfDirPath[r.dirPath[d].lowercase()]?.let { r.dirEntry[d] = it }
+                r.trimToSize()
                 r
             }
         } catch (_: Exception) { null }

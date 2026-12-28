@@ -14,10 +14,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -35,6 +37,9 @@ class FlowRunState(val flow: Flow, val dryRun: Boolean) {
     var job: kotlinx.coroutines.Job? = null
     /** Started from the editor: the run panel offers to go back to it. */
     var editId: String? = null
+    /** The step being run, counted at the top level of the shortcut (0 = not started). */
+    var step by mutableStateOf(0)
+    var stepLabel by mutableStateOf("")
     /** Tucked away into the task center (StatusCenter) so the panel doesn't cover the files. */
     var minimized by mutableStateOf(false)
 }
@@ -48,6 +53,7 @@ fun flowIcon(name: String): ImageVector = when (name) {
     "music" -> Icons.Outlined.MusicNote
     "terminal" -> Icons.Outlined.Terminal
     "mail" -> Icons.Outlined.Mail
+    "video" -> Icons.Outlined.Movie
     "timer" -> Icons.Outlined.Timer
     "web" -> Icons.Outlined.Language
     "battery" -> Icons.Outlined.BatteryAlert
@@ -68,218 +74,9 @@ fun MultiField(value: String, onChange: (String) -> Unit, modifier: Modifier = M
     )
 }
 
-/** 捷徑: the list of shortcuts, an editor (steps or the raw JSON), the action reference, run / dry run. */
-@Composable
-fun FlowsDialog(s: AppState) {
-    val p = LocalPalette.current
-    LaunchedEffect(Unit) { FlowStore.reload() }
-    val all = FlowStore.all()
-    var selectedId by remember { mutableStateOf(s.flowsInitial?.takeIf { id -> all.any { it.id == id } } ?: all.firstOrNull()?.id) }
-    val selected = all.firstOrNull { it.id == selectedId }
-    var draft by remember(selectedId, FlowStore.mine) { mutableStateOf(selectedId?.let { s.flowDrafts[it] } ?: selected) }
-    var tab by remember { mutableStateOf(0) }
-    var jsonText by remember(selectedId, tab) { mutableStateOf(draft?.toJson() ?: "") }
-    var message by remember { mutableStateOf<String?>(null) }
-    /** An edit in the step editor: kept in AppState so closing the dialog (or running) loses nothing. */
-    fun edit(f: Flow) { draft = f; s.flowDrafts[f.id] = f }
-    /** The JSON tab's text, when it parses and differs from what's saved, becomes the draft. */
-    fun keepJson() {
-        val d = draft ?: return
-        if (tab != 1 || jsonText == d.toJson()) return
-        runCatching { Flow.fromJson(d.id, jsonText).copy(builtIn = d.builtIn) }.onSuccess { edit(it) }
-    }
-    val close = { keepJson(); s.flowsOpen = false }
-    val shape = RoundedCornerShape(8.dp)
-    Box(Modifier.fillMaxSize().background(Color(0x66000000)).pointerInput(Unit) { detectTapGestures2 { close() } }, contentAlignment = Alignment.Center) {
-        Row(
-            Modifier.fillMaxWidth(0.92f).fillMaxHeight(0.9f).widthIn(max = 1280.dp).softShadow(shape, 18.dp).clip(shape).background(p.solid, shape)
-                .border(1.dp, p.controlStroke, shape).pointerInput(Unit) { detectTapGestures2 { } }
-        ) {
-            // ------------------------------------------------ list
-            Column(Modifier.width(280.dp).fillMaxHeight().background(if (p.dark) Color(0xFF242424) else Color(0xFFF0F0F0)).padding(12.dp)) {
-                T(S.flows, Modifier.padding(start = 6.dp, bottom = 10.dp), size = 20.sp, weight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    DialogButton("+ " + S.flowNew, primary = true) {
-                        val f = FlowStore.save(Flow("", if (S.zh) "新捷徑" else "New shortcut", steps = listOf(FlowStep("files.selected"))))
-                        selectedId = f.id; tab = 0
-                    }
-                    DialogButton(S.flowImport, primary = false) {
-                        val d = java.awt.FileDialog(null as java.awt.Frame?, S.flowImport, java.awt.FileDialog.LOAD).apply { file = "*.fkflow.json;*.json"; isVisible = true }
-                        d.file?.let { name -> runCatching { FlowStore.importFile(File(d.directory, name)) }.onSuccess { selectedId = it.id; message = null }.onFailure { message = it.message } }
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                    @Composable fun row(f: Flow) = SidebarRow(f.name, 0, f.id == selectedId, onClick = { selectedId = f.id; message = null }) {
-                        Icon(flowIcon(f.icon), null, Modifier.size(16.dp), tint = p.accent)
-                    }
-                    if (FlowStore.mine.isNotEmpty()) { GroupTitle(S.flowMine); FlowStore.mine.forEach { row(it) } }
-                    GroupTitle(S.flowSamples); FlowStore.samples().forEach { row(it) }
-                    FlowStore.errors.forEach { T(it, Modifier.padding(6.dp), size = 11.sp, color = p.danger, maxLines = 3) }
-                }
-                Hover(Modifier.fillMaxWidth().height(30.dp), onClick = {
-                    val d = java.awt.FileDialog(null as java.awt.Frame?, S.flowSpec, java.awt.FileDialog.SAVE).apply { file = "fileskmp-shortcut-v1.md"; isVisible = true }
-                    d.file?.let { name -> File(d.directory, name).writeText(FlowActions.specMarkdown(), Charsets.UTF_8); message = S.saved + " " + name }
-                }) { T(S.flowSpec, Modifier.align(Alignment.CenterStart).padding(horizontal = 8.dp), size = 12.sp, color = p.accentText) }
-            }
-            // ------------------------------------------------ editor
-            Column(Modifier.weight(1f).fillMaxHeight().padding(20.dp)) {
-                val d = draft
-                if (d == null) { T(S.flowNone, color = p.textSecondary); return@Column }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(flowIcon(d.icon), null, Modifier.size(24.dp), tint = p.accent)
-                    Spacer(Modifier.width(10.dp))
-                    T(d.name, size = 20.sp, weight = FontWeight.SemiBold)
-                    if (d.id in s.flowDrafts) T("  · " + S.flowUnsaved, size = 12.sp, color = p.textSecondary)
-                    Spacer(Modifier.weight(1f))
-                    IconBtn(Icons.Outlined.Close, S.close, close)
-                }
-                Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(S.flowEdit, "JSON", S.flowReference, S.flowAccounts, S.flowPermissions, S.aiTab).forEachIndexed { i, label ->
-                        Hover(Modifier.height(30.dp), onClick = {
-                            if (tab == 1 && i != 1) runCatching { Flow.fromJson(d.id, jsonText).copy(builtIn = d.builtIn) }.onSuccess { if (jsonText != d.toJson()) edit(it); message = null }.onFailure { message = it.message }
-                            tab = i
-                        }, selected = tab == i) { T(label, Modifier.align(Alignment.Center).padding(horizontal = 12.dp), size = 13.sp) }
-                    }
-                }
-                Box(Modifier.weight(1f)) {
-                    when (tab) {
-                        0 -> FlowEditor(d) { edit(it) }
-                        1 -> MultiField(jsonText, { jsonText = it }, Modifier.fillMaxSize().verticalScroll(rememberScrollState()), mono = true)
-                        2 -> ActionReference()
-                        3 -> AccountsPanel()
-                        4 -> PermissionsPanel()
-                        else -> AiPanel(s) { id -> selectedId = id; tab = 0; message = null }
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    fun current(): Flow? = if (tab == 1) runCatching { Flow.fromJson(d.id, jsonText).copy(builtIn = d.builtIn) }.onFailure { message = it.message }.getOrNull() else d
-                    // The dialog closes to show the run; the edits stay in s.flowDrafts and "Back to editor" reopens them.
-                    fun runFromEditor(dry: Boolean) = current()?.let { f ->
-                        close(); s.flowsInitial = f.id
-                        s.runFlow(f, dryRun = dry)
-                        s.flowRun?.takeIf { it.flow === f }?.editId = f.id
-                    }
-                    DialogButton(S.flowRun, primary = true) { runFromEditor(false) }
-                    DialogButton(S.flowDryRun, primary = false) { runFromEditor(true) }
-                    DialogButton(if (d.builtIn) S.flowSaveCopy else S.flowSave, primary = false) {
-                        current()?.let { f -> val saved = FlowStore.save(f); s.flowDrafts.remove(d.id); s.flowDrafts.remove(saved.id); selectedId = saved.id; message = S.saved }
-                    }
-                    if (d.id in s.flowDrafts) DialogButton(S.flowDiscard, primary = false) {
-                        s.flowDrafts.remove(d.id); draft = selected; jsonText = selected?.toJson() ?: ""; message = null
-                    }
-                    DialogButton(S.flowExport, primary = false) {
-                        current()?.let { f ->
-                            val dlg = java.awt.FileDialog(null as java.awt.Frame?, S.flowExport, java.awt.FileDialog.SAVE).apply { file = f.name.replace(Regex("[<>:\"/\\\\|?*]"), "_") + ".fkflow.json"; isVisible = true }
-                            dlg.file?.let { name -> File(dlg.directory, name).writeText(f.toJson(), Charsets.UTF_8); message = S.saved + " " + name }
-                        }
-                    }
-                    if (!d.builtIn) DialogButton(S.remove, primary = false) { FlowStore.delete(d); s.flowDrafts.remove(d.id); selectedId = FlowStore.all().firstOrNull()?.id }
-                    T(message ?: "", Modifier.weight(1f), size = 12.sp, color = if (message == S.saved || message?.startsWith(S.saved) == true) p.textSecondary else p.danger, maxLines = 2)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FlowEditor(f: Flow, onChange: (Flow) -> Unit) {
-    val p = LocalPalette.current
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            T(S.flowName, Modifier.width(90.dp), size = 13.sp); PlainField(f.name, { onChange(f.copy(name = it)) }, Modifier.weight(1f))
-            T(S.flowHotkey, size = 13.sp); PlainField(f.hotkey, { onChange(f.copy(hotkey = it)) }, Modifier.width(140.dp), placeholder = "Ctrl+Alt+1")
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            T(S.flowDescription, Modifier.width(90.dp), size = 13.sp); PlainField(f.description, { onChange(f.copy(description = it)) }, Modifier.weight(1f))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            T(S.flowAccepts, Modifier.width(90.dp), size = 13.sp)
-            listOf("files", "folder", "text", "none").forEach { a ->
-                FlowCheck(a in f.accepts, a) { onChange(f.copy(accepts = if (a in f.accepts) f.accepts - a else f.accepts + a)) }
-            }
-        }
-        GroupTitle(S.flowParams)
-        f.params.forEachIndexed { i, prm ->
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                PlainField(prm.id, { v -> onChange(f.copy(params = f.params.toMutableList().also { it[i] = FlowParam(v, prm.label, prm.type, prm.default) })) }, Modifier.width(90.dp), placeholder = "id")
-                PlainField(prm.label, { v -> onChange(f.copy(params = f.params.toMutableList().also { it[i] = FlowParam(prm.id, v, prm.type, prm.default) })) }, Modifier.width(160.dp), placeholder = S.flowLabel)
-                // Defaults may use tokens like {clipboard} or {date:…} (not variables: nothing has run yet).
-                TokenField(prm.default, { v -> onChange(f.copy(params = f.params.toMutableList().also { it[i] = FlowParam(prm.id, prm.label, prm.type, v) })) }, Modifier.weight(1f), placeholder = S.flowDefault)
-                IconBtn(Icons.Outlined.Close, S.remove, { onChange(f.copy(params = f.params.filterIndexed { j, _ -> j != i })) }, width = 28.dp, height = 26.dp, iconSize = 13.dp)
-            }
-        }
-        Hover(Modifier.height(28.dp), onClick = { onChange(f.copy(params = f.params + FlowParam("p${f.params.size + 1}", "", "text", ""))) }) {
-            T("+ " + S.flowAddParam, Modifier.align(Alignment.CenterStart).padding(horizontal = 6.dp), size = 12.sp, color = p.accentText)
-        }
-        GroupTitle(S.flowSteps)
-        val start = FlowActions.startType(f.accepts)
-        CompositionLocalProvider(LocalFlowFields provides FlowFieldContext(f.params.map { it.id }.filter { it.isNotBlank() }, emptyList())) {
-            StepList(f.steps, 0, start, start, emptyList()) { onChange(f.copy(steps = it)) }
-        }
-    }
-}
-
-@Composable
-private fun StepList(steps: List<FlowStep>, depth: Int, start: VType, shortcutType: VType, varsBefore: List<String>, onChange: (List<FlowStep>) -> Unit) {
-    val p = LocalPalette.current
-    val types = remember(steps, start, shortcutType) { FlowActions.typeFlow(steps, start, shortcutType) }
-    Column(Modifier.padding(start = (depth * 18).dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        steps.forEachIndexed { i, st ->
-            // Variables this step can use: those set before it (here and in the steps around this list).
-            val here = (varsBefore + FlowTokens.varsSetBy(steps.take(i))).distinct()
-            StepCard(st, i, steps.size, depth, types.getOrNull(i), shortcutType, here,
-                onChange = { n -> onChange(steps.toMutableList().also { it[i] = n }) },
-                onMove = { d -> val j = i + d; if (j in steps.indices) onChange(steps.toMutableList().also { val x = it[i]; it[i] = it[j]; it[j] = x }) },
-                onDelete = { onChange(steps.filterIndexed { j, _ -> j != i }) })
-            if (i < steps.size - 1) Row(Modifier.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.ArrowDownward, null, Modifier.size(12.dp), tint = p.textTertiary)
-                types.getOrNull(i)?.let { T("  " + it.outgoing.label, size = 10.sp, color = p.textTertiary) }
-            }
-        }
-        AddStepMenu { onChange(steps + FlowStep(it.id)) }
-    }
-}
-
-@Composable
-private fun AddStepMenu(add: (FlowAction) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
-    val p = LocalPalette.current
-    Box {
-        Hover(Modifier.height(30.dp), onClick = { open = true; query = "" }) { T("+ " + S.flowAddStep, Modifier.align(Alignment.CenterStart).padding(horizontal = 8.dp), size = 12.sp, color = p.accentText) }
-        Flyout(open, { open = false }) {
-            PlainField(query, { query = it }, Modifier.width(420.dp).padding(8.dp), placeholder = S.flowSearchActions)
-            val q = query.trim().lowercase()
-            val shown = FlowActions.all.filter { q.isEmpty() || it.id.contains(q) || it.zh.lowercase().contains(q) || it.en.lowercase().contains(q) || it.descZh.contains(q) || it.descEn.lowercase().contains(q) }
-            Column(Modifier.width(420.dp).heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
-                shown.groupBy { it.category }.forEach { (cat, acts) ->
-                    T(FlowActions.categoryLabel(cat), Modifier.padding(start = 10.dp, top = 8.dp, bottom = 2.dp), size = 11.sp, color = p.textSecondary)
-                    acts.forEach { a -> FlowItemRow(a) { open = false; add(a) } }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FlowItemRow(a: FlowAction, onClick: () -> Unit) {
-    val p = LocalPalette.current
-    Hover(Modifier.fillMaxWidth(), onClick = onClick) {
-        Column(Modifier.padding(horizontal = 10.dp, vertical = 5.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                T(a.label + if (a.changes) "  •" else "", Modifier.weight(1f), size = 13.sp)
-                IoChip(a.ioLabel)
-            }
-            T(a.description, size = 11.sp, color = p.textTertiary, maxLines = 2)
-        }
-    }
-}
-
 /** "檔案 → 文字" in a small pill. */
 @Composable
-private fun IoChip(text: String, warn: Boolean = false) {
+internal fun IoChip(text: String, warn: Boolean = false) {
     val p = LocalPalette.current
     T(text, Modifier.background(if (warn) p.danger.copy(alpha = 0.14f) else p.accent.copy(alpha = 0.12f), RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 2.dp),
         size = 11.sp, color = if (warn) p.danger else p.accentText)
@@ -287,7 +84,7 @@ private fun IoChip(text: String, warn: Boolean = false) {
 
 /** A small drop-down: the current choice, and a list of (value, label). */
 @Composable
-private fun ChoiceBox(current: String, choices: List<Pair<String, String>>, modifier: Modifier = Modifier, onPick: (String) -> Unit) {
+internal fun ChoiceBox(current: String, choices: List<Pair<String, String>>, modifier: Modifier = Modifier, onPick: (String) -> Unit) {
     val p = LocalPalette.current
     var open by remember { mutableStateOf(false) }
     Box(modifier) {
@@ -303,7 +100,7 @@ private fun ChoiceBox(current: String, choices: List<Pair<String, String>>, modi
 }
 
 @Composable
-private fun FlowCheck(on: Boolean, label: String, onToggle: () -> Unit) {
+internal fun FlowCheck(on: Boolean, label: String, onToggle: () -> Unit) {
     val p = LocalPalette.current
     Row(Modifier.clip(RoundedCornerShape(4.dp)).clickable(onClick = onToggle).padding(2.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(if (on) Icons.Outlined.CheckBox else Icons.Outlined.CheckBoxOutlineBlank, null, Modifier.size(16.dp), tint = if (on) p.accent else p.textSecondary)
@@ -311,85 +108,9 @@ private fun FlowCheck(on: Boolean, label: String, onToggle: () -> Unit) {
     }
 }
 
-@Composable
-private fun StepCard(st: FlowStep, index: Int, total: Int, depth: Int, type: FlowActions.StepType?, shortcutType: VType, vars: List<String>,
-                     onChange: (FlowStep) -> Unit, onMove: (Int) -> Unit, onDelete: () -> Unit) {
-    val p = LocalPalette.current
-    val a = FlowActions.byId[st.action]
-    val warn = type?.warning
-    val outer = LocalFlowFields.current
-    CompositionLocalProvider(LocalFlowFields provides FlowFieldContext(outer.params, vars)) {
-    Column(Modifier.fillMaxWidth().background(p.card, RoundedCornerShape(6.dp)).border(1.dp, if (a == null || warn != null) p.danger else p.cardStroke, RoundedCornerShape(6.dp)).padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            FlowCheck(st.enabled, "${index + 1}. " + (a?.label ?: st.action)) { onChange(st.with(enabled = !st.enabled)) }
-            if (a != null) T("  " + FlowActions.categoryLabel(a.category) + if (a.changes) " · " + S.flowChanges else "", size = 11.sp, color = p.textTertiary)
-            Spacer(Modifier.weight(1f))
-            // What this step really gets and leaves here (following the steps before it).
-            if (a != null && type != null) IoChip(S.flowIn + " " + (if (a.input == VType.None) VType.None.label else type.incoming.label) + "  →  " + S.flowOut + " " + type.outgoing.label, warn != null)
-            Spacer(Modifier.width(6.dp))
-            IconBtn(Icons.Outlined.ArrowUpward, S.moveUp, { onMove(-1) }, enabled = index > 0, width = 26.dp, height = 24.dp, iconSize = 13.dp)
-            IconBtn(Icons.Outlined.ArrowDownward, S.moveDown, { onMove(1) }, enabled = index < total - 1, width = 26.dp, height = 24.dp, iconSize = 13.dp)
-            IconBtn(Icons.Outlined.Close, S.remove, onDelete, width = 26.dp, height = 24.dp, iconSize = 13.dp)
-        }
-        if (a == null) { T(S.flowUnknown, size = 11.sp, color = p.danger); return@Column }
-        T(a.description, size = 11.sp, color = p.textTertiary, maxLines = 3)
-        if (warn != null) T("⚠ $warn", size = 11.sp, color = p.danger, maxLines = 2)
-        a.args.forEach { g ->
-            fun set(v: Any?) = onChange(st.with(args = st.args + (g.id to v)))
-            val cur = st.args[g.id] ?: g.default
-            if (g.type == "steps") {
-                @Suppress("UNCHECKED_CAST") val inner = (cur as? List<FlowStep>).orEmpty()
-                T(g.label, size = 12.sp, color = p.textSecondary)
-                StepList(inner, depth + 1, type?.incoming ?: VType.Anything, shortcutType, vars + FlowTokens.insideOf[st.action].orEmpty()) { set(it) }
-                return@forEach
-            }
-            Row(verticalAlignment = if (g.type == "multiline") Alignment.Top else Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                T(g.label, Modifier.width(150.dp), size = 12.sp, color = p.textSecondary, maxLines = 2)
-                when (g.type) {
-                    "bool" -> FlowCheck(cur == true || cur.toString() == "true", "") { set(!(cur == true || cur.toString() == "true")) }
-                    "multiline" -> TokenField(cur.toString(), { set(it) }, Modifier.weight(1f), multiline = true, mono = st.action == "shell.run")
-                    "query" -> TokenField(cur.toString(), { set(it) }, Modifier.weight(1f), search = true)
-                    "choice" -> {
-                        var open by remember { mutableStateOf(false) }
-                        Box {
-                            Hover(Modifier.height(30.dp).border(1.dp, p.controlStroke, RoundedCornerShape(4.dp)), onClick = { open = true }) {
-                                Row(Modifier.fillMaxHeight().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    T(cur.toString(), size = 12.sp); Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(14.dp))
-                                }
-                            }
-                            Flyout(open, { open = false }) { g.choices.forEach { c -> FlowyChoice(c, c == cur.toString()) { open = false; set(c) } } }
-                        }
-                    }
-                    "number" -> PlainField(cur.toString(), { v -> set(v.toLongOrNull() ?: v) }, Modifier.width(100.dp))
-                    "flow" -> ChoiceBox(cur.toString(), FlowStore.all().map { it.id to it.name }, Modifier.weight(1f)) { set(it) }
-                    "app" -> AppField(cur.toString(), { set(it) }, onOption = { opt ->
-                        val old = (st.args["args"] ?: a.args.firstOrNull { it.id == "args" }?.default ?: "").toString()
-                        onChange(st.with(args = st.args + ("app" to cur.toString()) + ("args" to (if (old.isBlank() || old == "{input}") opt else "$old $opt"))))
-                    }, Modifier.weight(1f))
-                    else -> TokenField(cur.toString(), { set(it) }, Modifier.weight(1f))
-                }
-            }
-        }
-        // Where the step's values come from and where its result also goes.
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (a.input == VType.None && st.input.isEmpty()) Spacer(Modifier.width(150.dp)) else {
-            T(S.flowInputFrom, Modifier.width(150.dp), size = 12.sp, color = p.textSecondary)
-            val sources = listOf("" to inputLabel(""), "nothing" to inputLabel("nothing"), "shortcut" to inputLabel("shortcut") + " (" + shortcutType.label + ")") +
-                (vars + listOfNotNull(st.input.removePrefix("var:").takeIf { st.input.startsWith("var:") })).distinct().map { "var:$it" to inputLabel("var:$it") }
-            ChoiceBox(st.input, sources, Modifier.width(220.dp)) { onChange(st.with(input = it)) }
-            }
-            T(S.flowSaveAs, size = 12.sp, color = p.textSecondary)
-            PlainField(st.saveAs, { onChange(st.with(saveAs = it.filter { c -> c.isLetterOrDigit() || c == '_' || c == '-' || c == '.' })) }, Modifier.width(140.dp), placeholder = "{var.…}")
-        }
-        if (st.saveAs.isNotBlank()) T(tr("Later steps can use {var.${st.saveAs}}", "之後的步驟可以用 {var.${st.saveAs}}"), Modifier.padding(start = 158.dp), size = 11.sp, color = p.textTertiary)
-    }
-    }
-}
-
 /** An app on this PC: typed, picked from the catalog, plus its command-line options. */
 @Composable
-private fun AppField(value: String, onChange: (String) -> Unit, onOption: (String) -> Unit, modifier: Modifier = Modifier) {
+internal fun AppField(value: String, onChange: (String) -> Unit, onOption: (String) -> Unit, modifier: Modifier = Modifier) {
     val p = LocalPalette.current
     var browse by remember { mutableStateOf(false) }
     var help by remember { mutableStateOf(false) }
@@ -456,7 +177,7 @@ private fun AppField(value: String, onChange: (String) -> Unit, onOption: (Strin
 
 /** 帳戶: the mail (SMTP) and Twilio accounts the mail / message actions use. */
 @Composable
-private fun AccountsPanel() {
+internal fun AccountsPanel() {
     val p = LocalPalette.current
     var host by remember { mutableStateOf(MailAccounts.smtpHost) }
     var port by remember { mutableStateOf(MailAccounts.smtpPort.toString()) }
@@ -500,7 +221,7 @@ private fun AccountsPanel() {
 
 /** AI 助手: the chat, its approvals, and the assistant's settings (AiAgent.kt). [onOpen] shows a shortcut in the editor. */
 @Composable
-private fun AiPanel(s: AppState, onOpen: (String) -> Unit) {
+internal fun AiPanel(s: AppState, onOpen: (String) -> Unit) {
     val p = LocalPalette.current
     val chat = s.aiChat
     var settings by remember { mutableStateOf(!AiConfig.ready && chat.items.isEmpty()) }
@@ -645,7 +366,7 @@ private fun AiSettings() {
 
 /** 權限: the hosts shortcuts may reach, and forgetting which shortcuts are trusted (FlowSafety.kt). */
 @Composable
-private fun PermissionsPanel() {
+internal fun PermissionsPanel() {
     val p = LocalPalette.current
     var text by remember { mutableStateOf(NetPolicy.entries.joinToString("\n")) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -675,7 +396,7 @@ private fun FlowyChoice(label: String, on: Boolean, onClick: () -> Unit) = Flyou
 
 /** Every action with its arguments: the format's reference, in the app. */
 @Composable
-private fun ActionReference() {
+internal fun ActionReference() {
     val p = LocalPalette.current
     LazyColumn(Modifier.fillMaxSize(), state = rememberLazyListState()) {
         item { T(S.flowRefHint, Modifier.padding(bottom = 8.dp), size = 12.sp, color = p.textSecondary, maxLines = 6) }
@@ -711,7 +432,8 @@ fun FlowRunPanel(s: AppState, r: FlowRunState) {
                 IconBtn(Icons.Outlined.Remove, S.flowMinimize, { r.minimized = true; s.toast = S.flowMinimizedHint }, width = 30.dp, height = 28.dp)
                 if (!r.running) IconBtn(Icons.Outlined.Close, S.close, { s.flowRun = null }, width = 30.dp, height = 28.dp)
             }
-            T(if (r.running) S.flowRunning else r.outcome ?: "", Modifier.padding(vertical = 4.dp), size = 12.sp,
+            FlowProgress(r, Modifier.padding(top = 8.dp, bottom = 6.dp))
+            T(if (r.running) flowStepText(r) else r.outcome ?: "", Modifier.padding(bottom = 6.dp), size = 12.sp,
                 color = if (!r.running && r.outcome != S.flowDone) p.danger else p.textSecondary, maxLines = 3)
             val ls = rememberLazyListState()
             LaunchedEffect(r.log.size) { if (r.log.isNotEmpty()) ls.scrollToItem(r.log.size - 1) }
@@ -720,10 +442,27 @@ fun FlowRunPanel(s: AppState, r: FlowRunState) {
             }
             if (!r.running && r.result.isNotEmpty()) Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 T(S.items(r.result.size), Modifier.weight(1f), size = 12.sp, color = p.textSecondary)
+                // Files as a result: one click shows them.
+                val files = remember(r.result) { r.result.filter { it.length < 4096 && it.contains('\\') && File(it).exists() } }
+                if (files.isNotEmpty() && !r.dryRun) DialogButton(tr("Show here", "在此顯示"), primary = true) {
+                    val dir = if (files.size == 1 && File(files[0]).isDirectory) files[0] else File(files[0]).parent
+                    s.navigate(dir); s.tab.selection = files.filter { Fs.parent(it).equals(dir, true) }.toSet(); s.flowRun = null
+                }
                 DialogButton(S.flowCopyResult, primary = false) { copyText(r.result.joinToString("\n")) }
             }
         }
     }
+}
+
+/** "Step 2 of 5: Resize images" */
+private fun flowStepText(r: FlowRunState) = if (r.step == 0) S.flowRunning else tr("Step ${r.step} of ${r.flow.steps.size}: ", "第 ${r.step}／${r.flow.steps.size} 步：") + r.stepLabel
+
+@Composable
+private fun FlowProgress(r: FlowRunState, modifier: Modifier = Modifier) {
+    val p = LocalPalette.current
+    val n = r.flow.steps.size.coerceAtLeast(1)
+    val part by androidx.compose.animation.core.animateFloatAsState(if (!r.running) 1f else ((r.step - 0.5f) / n).coerceIn(0f, 1f))
+    ProgressBar(part, modifier.fillMaxWidth(), color = if (r.running || r.outcome == S.flowDone) p.accent else p.danger)
 }
 
 /** The shortcut run as a card in the task center: name, what it is doing, show / stop / close. */
@@ -740,31 +479,47 @@ fun FlowRunCard(s: AppState, r: FlowRunState) {
             else IconBtn(Icons.Outlined.Close, S.close, { s.flowRun = null }, width = 28.dp, height = 24.dp, iconSize = 12.dp)
         }
         Spacer(Modifier.height(6.dp))
-        if (r.running) BusyBar(Modifier.fillMaxWidth())
-        else ProgressBar(1f, Modifier.fillMaxWidth(), color = if (r.outcome == S.flowDone) p.accent else p.danger)
+        FlowProgress(r)
         Spacer(Modifier.height(6.dp))
-        T(if (r.running) S.flowRunning else r.outcome ?: "", size = 12.sp, color = if (!r.running && r.outcome != S.flowDone) p.danger else p.textSecondary, maxLines = 2)
+        T(if (r.running) flowStepText(r) else r.outcome ?: "", size = 12.sp, color = if (!r.running && r.outcome != S.flowDone) p.danger else p.textSecondary, maxLines = 2)
         // The latest log line: e.g. FFmpeg's "clip.mp4: 40%".
         r.log.lastOrNull()?.let { T(it.trim(), size = 12.sp, color = p.textTertiary, maxLines = 1) }
     }
 }
+
+/** Enter answers a question from any of its text boxes. */
+private fun enter(done: () -> Unit) = Modifier.onPreviewKeyEvent { e -> (e.type == KeyEventType.KeyDown && (e.key == Key.Enter || e.key == Key.NumPadEnter)).also { if (it) done() } }
 
 /** Questions while a shortcut runs (ui.input, ui.choose, ui.confirm, and its parameters). */
 @Composable
 fun FlowPromptDialog(s: AppState, q: FlowPrompt) {
     val p = LocalPalette.current
     var text by remember(q) { mutableStateOf(q.default) }
+    val form = remember(q) { mutableStateListOf<String>().apply { q.fields.forEach { add(it.default) } } }
+    val first = remember(q) { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(q) { if (q.kind == "input" || q.kind == "form") runCatching { first.requestFocus() } }
     fun done(v: String?) { s.flowPrompt = null; q.answer.complete(v) }
     val shape = RoundedCornerShape(8.dp)
     Box(Modifier.fillMaxSize().background(Color(0x66000000)).then(if (q.kind == "wait") Modifier.pointerInput(q) { detectTapGestures2 { done("skip") } } else Modifier),
         contentAlignment = Alignment.Center) {
         Column(Modifier.width(if (q.kind == "show") 640.dp else 460.dp).heightIn(max = 560.dp).softShadow(shape, 18.dp).background(p.solid, shape).border(1.dp, p.controlStroke, shape).padding(20.dp)) {
-            T(s.flowRun?.flow?.name ?: S.flows, size = 12.sp, color = p.textSecondary)
+            T(if (q.kind == "form") tr("Before it runs", "執行前設定") else s.flowRun?.flow?.name ?: S.flows, size = 12.sp, color = p.textSecondary)
             Spacer(Modifier.height(4.dp))
             T(q.title, size = 16.sp, weight = FontWeight.SemiBold, maxLines = 4)
             Spacer(Modifier.height(12.dp))
             when (q.kind) {
-                "input" -> PlainField(text, { text = it }, Modifier.fillMaxWidth())
+                "input" -> PlainField(text, { text = it }, Modifier.fillMaxWidth().then(enter { done(text) }).focusRequester(first))
+                "form" -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    q.fields.forEachIndexed { i, f ->
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            T(f.label.ifEmpty { f.id }, size = 12.sp, color = p.textSecondary, maxLines = 2)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                PlainField(form[i], { form[i] = it }, Modifier.weight(1f).then(enter { done(form.joinToString(FlowPrompt.SEP)) }).then(if (i == 0) Modifier.focusRequester(first) else Modifier))
+                                if (f.type == "folder") DialogButton(tr("Browse…", "瀏覽…"), primary = false) { chooseFolder(form[i])?.let { form[i] = it } }
+                            }
+                        }
+                    }
+                }
                 "choose" -> Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
                     q.options.forEach { o -> Hover(Modifier.fillMaxWidth().height(32.dp), onClick = { done(o) }) { T(File(o).name.ifEmpty { o }, Modifier.align(Alignment.CenterStart).padding(horizontal = 8.dp)) } }
                 }
@@ -800,7 +555,7 @@ fun FlowPromptDialog(s: AppState, q: FlowPrompt) {
                     "permission" -> { DialogButton(S.flowDeny, primary = true) { done(null) }; q.options.forEach { o -> DialogButton(o, primary = false) { done(o) } } }
                     "wait" -> DialogButton(S.flowContinue, primary = true) { done("skip") }
                     "show" -> { DialogButton(S.flowContinue, primary = true) { done("yes") }; DialogButton(S.flowCopyResult, primary = false) { copyText(q.options.joinToString("\n")) } }
-                    else -> DialogButton(if (q.kind == "confirm") S.flowContinue else (if (S.zh) "確定" else "OK"), primary = true) { done(if (q.kind == "confirm") "yes" else text) }
+                    else -> DialogButton(if (q.kind == "confirm") S.flowContinue else if (q.kind == "form") S.flowRun else (if (S.zh) "確定" else "OK"), primary = true) { done(when (q.kind) { "confirm" -> "yes"; "form" -> form.joinToString(FlowPrompt.SEP); else -> text }) }
                 }
                 if (q.kind != "permission") DialogButton(if (q.kind == "show") S.flowStop else if (S.zh) "取消" else "Cancel", primary = false) { done(if (q.kind == "wait") "skip" else null) }
             }

@@ -49,7 +49,7 @@ fun main(args: Array<String>) {
     // 錯誤報告: every uncaught error is written to %LOCALAPPDATA%\FilesKmp\Logs (this computer only).
     ErrorLog.install()
     // Tests and screenshots don't add to the person's error reports (except the error-report test itself).
-    if (args.any { it.startsWith("--test") || it == "--screenshot" || it.startsWith("--bench") } && "--test-errorlog" !in args) ErrorLog.enabled = false
+    if (args.any { it.startsWith("--test") || it == "--screenshot" || it == "--play" || it.startsWith("--bench") } && "--test-errorlog" !in args) ErrorLog.enabled = false
     // Test and screenshot runs never write settings, tags or the toolbar (session, remembered servers, reminders, …).
     if ("--test-titlebar" in args || "--screenshot" in args) Prefs.readOnly = true
     if ("--screenshot" in args) MediaEngine.enabled = false
@@ -746,6 +746,14 @@ fun main(args: Array<String>) {
     args.indexOf("--test-media").takeIf { it >= 0 && it + 1 < args.size }?.let { mediaTest(File(args[it + 1]), args.getOrNull(it + 2)?.takeIf { a -> !a.startsWith("--") }?.let { a -> File(a) }); exitProcess(0) }
     args.indexOf("--test-xls").takeIf { it >= 0 }?.let { i -> xlsTest(args.drop(i + 1).takeWhile { !it.startsWith("--") }.map { File(it) }); exitProcess(0) }
     if ("--test-maximize" in args) { maximizeTest(); exitProcess(0) }
+    args.indexOf("--test-windows").takeIf { it >= 0 && it + 1 < args.size }?.let { exitProcess(if (windowsTest(File(args[it + 1]))) 0 else 1) }
+    args.indexOf("--test-samples").takeIf { it >= 0 && it + 1 < args.size }?.let { exitProcess(if (flowSampleTests(File(args[it + 1])) == 0) 0 else 1) }
+    // Pictures and recordings for the README (ShotStudio.kt).
+    args.indexOf("--play").takeIf { it >= 0 && it + 2 < args.size }?.let { playScript(File(args[it + 1]), File(args[it + 2])); exitProcess(0) }
+    args.indexOf("--frame").takeIf { it >= 0 && it + 2 < args.size }?.let { i ->
+        fun hex(n: Int, d: Long) = (args.getOrNull(i + n)?.toLongOrNull(16) ?: d).toInt()
+        framePicture(File(args[i + 1]), File(args[i + 2]), hex(3, 0xFF5B8DEF), hex(4, 0xFF7A5BE0)); exitProcess(0)
+    }
     if ("--test-menu" in args) { menuTest(); exitProcess(0) }
     if ("--test-lnk" in args) { lnkTest(); exitProcess(0) }
     args.indexOf("--test-meta-flow").takeIf { it >= 0 && it + 1 < args.size }?.let { metaFlowTest(File(args[it + 1])); exitProcess(0) }
@@ -807,6 +815,23 @@ fun main(args: Array<String>) {
                     state.applyWindowBlur = { WindowBlur.set(window, state.blurBehind) }
                     state.applyWindowBlur?.invoke()
                 }
+                // Windows' clipboard, dragging to and from other programs, and changes made outside (WinBridge.kt, WinDrop.kt).
+                WinClipboard.active = true
+                state.watchClipboard()
+                state.watchFolders()
+                if (!WinDrop(state, window).install()) ErrorLog.record(IllegalStateException("no drop target"), "drop: install")
+                window.addWindowFocusListener(object : java.awt.event.WindowAdapter() { override fun windowGainedFocus(e: java.awt.event.WindowEvent?) = state.refreshShown() })
+                // In the background for a while, or minimized: give memory back to Windows.
+                launch {
+                    while (true) {
+                        delay(2000.milliseconds)
+                        if (window.isFocused || state.busyWithFiles()) { Memory.active(); continue }
+                        var away = 0L
+                        while (!window.isFocused && !windowState.isMinimized && away < M.IDLE_TRIM_MS) { delay(1000.milliseconds); away += 1000 }
+                        if (!window.isFocused && !state.busyWithFiles()) Memory.idle()
+                    }
+                }
+                launch(Dispatchers.IO) { runCatching { Staging.sweep() } }
                 ShellMenu.ownerHwnd = WindowCorners.hwnd(window) ?: 0L
                 // Quick Look's native previews can keep the keyboard after they close (WindowFocus.kt).
                 WindowFocus.install(window)
@@ -938,7 +963,7 @@ fun Root(s: AppState, systemDark: Boolean, accent: androidx.compose.ui.graphics.
     val scheme = if (dark) darkColorScheme(surface = palette.flyout) else lightColorScheme(surface = palette.flyout, primary = palette.accent)
     MaterialTheme(colorScheme = scheme) {
         CompositionLocalProvider(LocalPalette provides palette, LocalMenu provides menu, LocalAppState provides s) {
-            Box(Modifier.fillMaxSize().mouseNavButtons(s)) {
+            Box(Modifier.fillMaxSize().onGloballyPositioned { s.windowRect = it.boundsInRoot() }.trackPointer(s).mouseNavButtons(s)) {
                 BackdropLayer(s, dark)
                 MainLayout(s)
                 TabDragOverlay(s)
@@ -965,6 +990,9 @@ fun Root(s: AppState, systemDark: Boolean, accent: androidx.compose.ui.graphics.
                 s.batchRenameFor?.let { BatchRenameDialog(s, it) }
                 s.metadataFor?.let { MetadataDialog(s, it) }
                 s.deleteReport?.let { DeleteProblemDialog(s, it) }
+                s.shareFor?.let { ShareDialog(s, it) }
+                s.pasteQuestion?.let { PasteQuestionDialog(s, it) }
+                s.textSave?.let { TextSaveDialog(s, it) }
                 if (s.flowsOpen) FlowsDialog(s)
                 s.flowRun?.takeIf { !it.minimized }?.let { FlowRunPanel(s, it) }
                 s.flowPrompt?.let { FlowPromptDialog(s, it) }
@@ -1059,8 +1087,9 @@ fun PaneCard(s: AppState, pane: TabState, modifier: Modifier, active: Boolean) {
     // Sorted and filtered off the UI thread (AppState.startViewUpdater).
     val items = pane.view
     val shape = RoundedCornerShape(M.CARD_RADIUS.dp)
+    DisposableEffect(pane) { onDispose { s.paneRects.remove(pane) } }
     Column(
-        modifier.fillMaxHeight().cardShadow(s, shape).clip(shape).background(p.fileArea, shape)
+        modifier.fillMaxHeight().onGloballyPositioned { s.paneRects[pane] = it.boundsInRoot() }.cardShadow(s, shape).clip(shape).background(p.fileArea, shape)
             .border(1.dp, if (dual && active) p.accent.copy(alpha = 0.6f) else p.cardStroke, shape)
     ) {
         Box(Modifier.weight(1f)) {
@@ -1111,6 +1140,18 @@ fun handleKey(s: AppState, e: KeyEvent): Boolean {
     }
     // 捷徑「等待（按任意鍵略過）」: any key continues.
     s.flowPrompt?.takeIf { it.kind == "wait" }?.let { q -> s.flowPrompt = null; q.answer.complete("skip"); return true }
+    s.pasteQuestion?.let {
+        val n = e.utf16CodePoint - '1'.code
+        if (e.key == Key.Escape) s.pasteQuestion = null else if (!ctrl && !alt && n in 0..8) s.answerPaste(n)
+        return true
+    }
+    if (s.textSave != null) {
+        if (e.key == Key.Escape) { s.textSave = null; return true }
+        if (e.key == Key.Enter || e.key == Key.NumPadEnter) { s.textSaveCommit?.invoke(); return true }
+        return false
+    }
+    if (s.flowsOpen && s.flowPrompt == null && s.dialogKeys?.invoke(e) == true) return true
+    if (s.popups > 0) return false
     val editing = s.textFocus || s.editingPath || s.tab.renaming != null
     if (editing) {
         return false

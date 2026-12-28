@@ -21,10 +21,9 @@ suspend fun sidebarTreeTest(scene: ImageComposeScene, s: AppState) {
         scene.render(System.nanoTime())
         delay(150.milliseconds)
     }
-    // The default screenshot sidebar begins below the title and address bars.
-    val driveY = M.TAB_HEIGHT + M.TAB_STRIP_TOP_MARGIN + M.ADDRESS_BAR_HEIGHT +
-        6 + M.SIDEBAR_ROW * (s.pinned.size + 3) + M.SIDEBAR_ROW / 2
-    click(32f, driveY.toFloat())
+    // The row says where it is, so other sections may come and go above it.
+    withTimeout(10.seconds) { while (s.folderDropRects[root] == null) { scene.render(System.nanoTime()); delay(50.milliseconds) } }
+    click(32f, s.folderDropRects[root]!!.center.y)
     withTimeout(10.seconds) { while (s.treeChildren[root] == null) delay(50.milliseconds) }
     check(s.treeExpanded[root] == true)
     check(s.tab.location == location)

@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.Icon
@@ -96,8 +97,7 @@ fun HomePage(s: AppState) {
                             Box(Modifier.contextMenu { recentMenu(s, r) }) {
                                 Hover(Modifier.fillMaxWidth().height(36.dp), onClick = open) {
                                     Row(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(if (r.isDir) Icons.Filled.Folder else iconForExt(r.name.substringAfterLast('.', "").lowercase()), null, Modifier.size(16.dp),
-                                            tint = if (r.isDir) p.folder else p.textSecondary)
+                                        if (r.isDir) FolderGlyph(18.dp) else DocGlyph(r.name.substringAfterLast('.', "").lowercase(), 18.dp)
                                         Spacer(Modifier.width(12.dp))
                                         T(r.name, Modifier.weight(1f), color = if (r.exists) p.text else p.textTertiary)
                                         if (!r.exists) { T(S.recentMissing, size = 12.sp, color = p.textTertiary); Spacer(Modifier.width(12.dp)) }
@@ -229,7 +229,7 @@ fun TagCard(s: AppState, t: TagDef, width: Dp) {
                     val isDir = java.io.File(path).isDirectory
                     Hover(Modifier.fillMaxWidth().height(32.dp), onClick = { if (isDir) s.navigate(path) else Fs.open(path) }) {
                         Row(Modifier.fillMaxSize().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (isDir) FolderGlyph(16.dp) else Icon(iconForExt(name.substringAfterLast('.', "").lowercase()), null, Modifier.size(16.dp), tint = p.textSecondary)
+                            if (isDir) FolderGlyph(16.dp) else DocGlyph(name.substringAfterLast('.', "").lowercase(), 16.dp)
                             Spacer(Modifier.width(8.dp))
                             T(name, size = 13.sp)
                         }
@@ -260,12 +260,13 @@ fun FolderView(s: AppState, t: TabState, items: List<FileItem>) {
         ) else listOfNotNull(
             MenuEntry(S.newFolder, Icons.Filled.Folder, "Ctrl+Shift+N") { s.newFolder() },
             MenuEntry(S.textDocument, Icons.Outlined.Description) { s.newFile() },
-            MenuEntry(S.paste, Icons.Outlined.ContentPaste, "Ctrl+V", enabled = s.clipboard != null, separatorBefore = true) { s.paste() },
+            MenuEntry(S.paste, Icons.Outlined.ContentPaste, "Ctrl+V", enabled = s.canPaste, separatorBefore = true) { s.pasteHere(t) },
             MenuEntry(S.selectAll, Icons.Outlined.SelectAll, "Ctrl+A") { s.selectAll() },
             MenuEntry(S.refresh, Icons.Outlined.Refresh, "F5", separatorBefore = true) { s.refresh() },
             MenuEntry(S.pinToSidebar, Icons.Outlined.PushPin) { s.pin(t.location) },
             MenuEntry(S.openInTerminal, Icons.Outlined.Terminal, "Ctrl+`") { Fs.openInTerminal(t.location) },
             MenuEntry(S.copyPath, Icons.Outlined.Link, "Ctrl+Shift+C") { copyText(t.location) },
+            if (!NetworkFs.isUnc(t.location) && Fs.parent(t.location) != null) MenuEntry(tr("Share this folder on the network…", "在網路上分享此資料夾…"), Icons.Outlined.FolderShared) { s.shareFor = t.location } else null,
             // Windows' own menu for the folder's empty space (New ▸, Open in Terminal, …).
             systemMenuEntry(s, emptyList(), background = t.location),
         )
@@ -354,8 +355,8 @@ fun recentMenu(s: AppState, r: RecentFile): List<MenuEntry> {
         MenuEntry(S.open, Icons.AutoMirrored.Outlined.OpenInNew) { if (r.isDir) s.navigate(t) else Fs.open(t) },
         if (r.isDir) MenuEntry(S.openInNewTab, Icons.Outlined.Tab) { s.newTab(t) } else null,
         MenuEntry(S.openFileLocation, Icons.Outlined.FolderOpen) { s.openFileLocation(t) },
-        MenuEntry(S.cut, Icons.Outlined.ContentCut, separatorBefore = true) { s.clipboard = Clipboard(listOf(t), true); s.toast = S.cut + "：" + java.io.File(t).name },
-        MenuEntry(S.copy, Icons.Outlined.ContentCopy) { s.clipboard = Clipboard(listOf(t), false); s.toast = S.copy + "：" + java.io.File(t).name },
+        MenuEntry(S.cut, Icons.Outlined.ContentCut, separatorBefore = true) { s.putFiles(listOf(t), true); s.toast = S.cut + "：" + java.io.File(t).name },
+        MenuEntry(S.copy, Icons.Outlined.ContentCopy) { s.putFiles(listOf(t), false); s.toast = S.copy + "：" + java.io.File(t).name },
         MenuEntry(S.copyPath, Icons.Outlined.Link) { copyText(t) },
         MenuEntry(S.rename, Icons.Outlined.DriveFileRenameOutline, separatorBefore = true) { s.openFileLocation(t, rename = true) },
         MenuEntry(S.editProperties, Icons.Outlined.EditNote) { s.metadataFor = listOf(t) },
@@ -377,23 +378,35 @@ fun itemMenu(s: AppState, item: FileItem): List<MenuEntry> {
     val multi = s.tab.selection.size > 1
     val isZip = item.ext == "zip"
     val pinned = s.pinned.any { it.path.equals(item.path, true) }
+    val other = s.currentTab.right?.let { r -> if (s.currentTab.rightActive) s.currentTab.left else r }?.takeIf { !it.isVirtual && !it.location.equals(s.tab.location, true) }
     return listOfNotNull(
+        // The row of buttons at the top.
+        MenuEntry(S.cut, Icons.Outlined.ContentCut, "Ctrl+X", quick = true) { s.copy(cut = true) },
+        MenuEntry(S.copy, Icons.Outlined.ContentCopy, "Ctrl+C", quick = true) { s.copy() },
+        MenuEntry(S.paste, Icons.Outlined.ContentPaste, "Ctrl+V", enabled = s.canPaste && s.canCreateHere, quick = true) { s.paste() },
+        MenuEntry(if (multi) S.batchRename else S.rename, Icons.Outlined.DriveFileRenameOutline, "F2", quick = true) { s.startRename() },
+        MenuEntry(S.delete, Icons.Outlined.Delete, "Delete", quick = true, danger = true) { s.requestDelete() },
+
         MenuEntry(S.open, Icons.AutoMirrored.Outlined.OpenInNew, "Enter") { s.openSelected() },
-        MenuEntry(S.openInNewTab, Icons.Outlined.Tab, enabled = item.isDir) { s.newTab(item.path) },
-        MenuEntry(S.openInTerminal, Icons.Outlined.Terminal, enabled = item.isDir) { Fs.openInTerminal(item.path) },
+        if (item.isDir) MenuEntry(S.openInNewTab, Icons.Outlined.Tab) { s.newTab(item.path) } else null,
+        if (item.isDir) MenuEntry(S.openInSplitVertical, Icons.Outlined.VerticalSplit) { s.openInSplit(item.path, PaneArrangement.Vertical) } else null,
+        if (item.isDir) MenuEntry(S.openInSplitHorizontal, Icons.Outlined.HorizontalSplit) { s.openInSplit(item.path, PaneArrangement.Horizontal) } else null,
+        if (item.isDir) MenuEntry(S.openInTerminal, Icons.Outlined.Terminal) { Fs.openInTerminal(item.path) } else null,
+        if (!item.isDir) MenuEntry(tr("Quick Look", "快速預覽"), Icons.Outlined.Visibility, "Space") { s.quickLook = item.path } else null,
+        if (other != null) MenuEntry(tr("Copy to the other pane", "複製到另一個分割"), Icons.Outlined.FileCopy, separatorBefore = true) { s.dropFiles(s.tab.selection.toList(), other.location, move = false) } else null,
+        if (other != null) MenuEntry(tr("Move to the other pane", "移動到另一個分割"), Icons.AutoMirrored.Outlined.DriveFileMove) { s.dropFiles(s.tab.selection.toList(), other.location, move = true) } else null,
+        if (item.isDir && !multi && !NetworkFs.isUnc(item.path)) MenuEntry(tr("Share on the network…", "在網路上分享…"), Icons.Outlined.FolderShared, separatorBefore = true) { s.shareFor = item.path } else null,
         if (item.isDir) (if (pinned) MenuEntry(S.unpinFromSidebar, Icons.Outlined.PushPin) { s.unpin(item.path) }
             else MenuEntry(S.pinToSidebar, Icons.Outlined.PushPin) { s.pin(item.path) }) else null,
-        MenuEntry(S.cut, Icons.Outlined.ContentCut, "Ctrl+X", separatorBefore = true) { s.copy(cut = true) },
-        MenuEntry(S.copy, Icons.Outlined.ContentCopy, "Ctrl+C") { s.copy() },
-        MenuEntry(S.paste, Icons.Outlined.ContentPaste, "Ctrl+V", enabled = s.clipboard != null && s.canCreateHere) { s.paste() },
-        MenuEntry(S.copyPath, Icons.Outlined.Link, "Ctrl+Shift+C") { s.copyPath() },
-        MenuEntry(S.editTags, Icons.Outlined.LocalOffer, separatorBefore = true) { s.editTags() },
+        MenuEntry(S.copyPath, Icons.Outlined.Link, "Ctrl+Shift+C", separatorBefore = !item.isDir) { s.copyPath() },
+        MenuEntry(S.editTags, Icons.Outlined.LocalOffer) { s.editTags() },
+        // 捷徑: those that can use what is selected.
+        MenuEntry(S.flows, Icons.Outlined.Bolt, separatorBefore = true, children = FlowStore.offered(s.tab.selection.ifEmpty { setOf(item.path) })
+            .map { f -> MenuEntry(f.name, flowIcon(f.icon), f.hotkey) { s.runFlow(f) } } + MenuEntry(tr("Manage shortcuts…", "管理捷徑…"), Icons.Outlined.Tune, separatorBefore = true) { s.flowsOpen = true }),
         MenuEntry(S.compress, Icons.Outlined.FolderZip) { s.compressSelected() },
         if (isZip) MenuEntry(S.extract, Icons.Outlined.Unarchive) { s.extractSelected() } else null,
-        MenuEntry(if (multi) S.batchRename else S.rename, Icons.Outlined.DriveFileRenameOutline, "F2", separatorBefore = true) { s.startRename() },
-        MenuEntry(S.editProperties, Icons.Outlined.EditNote, "Ctrl+Shift+M") { s.openMetadata() },
-        MenuEntry(S.delete, Icons.Outlined.Delete, "Delete") { s.requestDelete() },
-        MenuEntry(S.properties, Icons.Outlined.Info, "Alt+Enter", separatorBefore = true) { s.infoPaneOpen = true },
+        MenuEntry(S.editProperties, Icons.Outlined.EditNote, "Ctrl+Shift+M", separatorBefore = true) { s.openMetadata() },
+        MenuEntry(S.properties, Icons.Outlined.Info, "Alt+Enter") { s.infoPaneOpen = true },
         // Windows' own menu (the Windows 11 one, or the classic one): loads while the menu is open.
         systemMenuEntry(s, s.tab.selection.toList().ifEmpty { listOf(item.path) }),
     )
@@ -408,10 +421,12 @@ fun ItemBox(s: AppState, t: TabState, item: FileItem, items: List<FileItem>, mod
     val hoverSrc = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val hovered by hoverSrc.collectIsHoveredAsState()
     var rowCoords by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
+    val dropKey = remember { Any() }
+    if (item.isDir) DisposableEffect(item.path) { onDispose { s.rowDropRects.remove(dropKey) } }
     CompositionLocalProvider(LocalRow provides RowCtx(s, t, item, hovered)) {
     Box(
         modifier
-            .onGloballyPositioned { rowCoords = it }
+            .onGloballyPositioned { rowCoords = it; if (item.isDir && !t.isRecycleBin) s.rowDropRects[dropKey] = item.path to it.boundsInRoot() }
             .hoverable(hoverSrc)
             .fileDragSource(
                 s,
@@ -422,7 +437,7 @@ fun ItemBox(s: AppState, t: TabState, item: FileItem, items: List<FileItem>, mod
                     DragKeys.install()
                     s.fileDrag = FileDrag(paths).also { d -> d.pos = rowCoords?.localToRoot(offset) ?: offset; d.move = isCut }
                 },
-                onMove = { pos -> s.fileDrag?.let { d -> d.pos = rowCoords?.localToRoot(pos) ?: pos } },
+                onMove = { pos -> s.moveFileDrag(rowCoords?.takeIf { it.isAttached }?.localToRoot(pos) ?: pos) },
                 onEnd = { s.finishFileDrag() },
             )
             .contextMenu(onOpen = { s.activate(t); if (item.path !in t.selection) { t.selection = setOf(item.path); t.anchor = item.path } }) { itemMenu(s, item) }
@@ -738,8 +753,8 @@ fun CardsLayout(s: AppState, t: TabState, items: List<FileItem>) {
     val icon = M.CARDS_ICON[1].dp
     LazyVerticalGrid(GridCells.Adaptive(300.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         items(items, key = { it.path }) { item ->
-            ItemBox(s, t, item, items, Modifier.height(icon + 24.dp).border(1.dp, p.cardStroke, RoundedCornerShape(6.dp))) { _ ->
-                Row(Modifier.fillMaxSize().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            ItemBox(s, t, item, items, Modifier.height(icon + 32.dp).border(1.dp, p.cardStroke, RoundedCornerShape(6.dp))) { _ ->
+                Row(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     FileIcon(item, icon)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
@@ -795,7 +810,7 @@ fun InfoPane(s: AppState, items: List<FileItem>) {
         when {
             t.isHome -> T("Select a folder to see its details.", color = p.textSecondary, maxLines = 3)
             sel.isEmpty() -> {
-                Icon(Icons.Filled.Folder, null, Modifier.size(96.dp), tint = p.folder)
+                FolderGlyph(96.dp)
                 Spacer(Modifier.height(12.dp))
                 T(Fs.displayName(t.location), weight = FontWeight.SemiBold)
                 T("${items.size} ${if (items.size == 1) "item" else "items"}", size = 12.sp, color = p.textSecondary)

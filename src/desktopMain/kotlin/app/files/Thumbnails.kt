@@ -30,16 +30,18 @@ object Thumbnails {
     fun bucketFor(px: Int) = if (px <= 64) M.THUMB_SMALL else M.THUMB_LARGE
 
     private val cacheDir = File(AppDirs.cache, "thumbs").apply { mkdirs() }
-    private val memory = object : LinkedHashMap<String, ImageBitmap>(256, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?) = size > M.THUMB_MEMORY_ITEMS
-    }
+    /** What a picture in memory belongs to (no path hashing while scrolling; [keyOf] is for the disk). */
+    private data class MemKey(val path: String, val size: Long, val modified: Long, val px: Int)
+    private val memory = BitmapCache<MemKey>(M.THUMB_MEMORY_BYTES)
+    /** Frees most pictures (the window is minimized or idle); they come back from the disk cache. */
+    fun trim() = memory.trim()
     private val failed = ConcurrentHashMap.newKeySet<String>()
     private val waiting = ConcurrentHashMap<String, CompletableDeferred<ImageBitmap?>>()
     private val queue = LinkedBlockingDeque<Request>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var started = false
 
-    private class Request(val key: String, val path: String, val px: Int, val out: File)
+    private class Request(val key: String, val mem: MemKey, val path: String, val px: Int, val out: File)
 
     private fun keyOf(item: FileItem, px: Int): String {
         val md = MessageDigest.getInstance("SHA-1")
@@ -49,21 +51,22 @@ object Thumbnails {
 
     fun busy(): Boolean = waiting.isNotEmpty()
 
-    fun cached(item: FileItem, px: Int): ImageBitmap? = synchronized(memory) { memory[keyOf(item, bucketFor(px))] }
+    fun cached(item: FileItem, px: Int): ImageBitmap? = memory[MemKey(item.path, item.size, item.modified, bucketFor(px))]
 
     /** The thumbnail, or null when Windows has none for this file (then the file icon is shown). */
     suspend fun get(item: FileItem, px: Int): ImageBitmap? {
         val size = bucketFor(px)
+        val mem = MemKey(item.path, item.size, item.modified, size)
+        memory[mem]?.let { return it }
         val key = keyOf(item, size)
-        synchronized(memory) { memory[key] }?.let { return it }
         if (key in failed) return null
         val out = File(cacheDir, "$key.png")
         if (out.exists()) {
-            decode(out)?.let { bmp -> synchronized(memory) { memory[key] = bmp }; return bmp }
+            decode(out)?.let { bmp -> memory[mem] = bmp; return bmp }
         }
         ensureStarted()
         val d = waiting.getOrPut(key) {
-            CompletableDeferred<ImageBitmap?>().also { queue.addFirst(Request(key, item.path, size, out)) }  // newest first
+            CompletableDeferred<ImageBitmap?>().also { queue.addFirst(Request(key, mem, item.path, size, out)) }  // newest first
         }
         return try {
             d.await()
@@ -75,7 +78,7 @@ object Thumbnails {
     }
 
     private fun decode(f: File): ImageBitmap? = try {
-        org.jetbrains.skia.Image.makeFromEncoded(f.readBytes()).toComposeImageBitmap()
+        org.jetbrains.skia.Image.makeFromEncoded(f.readBytes()).use { it.toComposeImageBitmap() }
     } catch (_: Exception) { null }
 
     @Synchronized
@@ -86,7 +89,7 @@ object Thumbnails {
     }
 
     private fun finish(r: Request, bmp: ImageBitmap?) {
-        if (bmp != null) synchronized(memory) { memory[r.key] = bmp } else failed += r.key
+        if (bmp != null) memory[r.mem] = bmp else failed += r.key
         waiting.remove(r.key)?.complete(bmp)
     }
 
@@ -94,7 +97,9 @@ object Thumbnails {
     private suspend fun worker() {
         var helper: Helper? = null
         while (currentCoroutineContext().isActive) {
-            val r = runInterruptible { queue.takeFirst() }
+            // Nothing to do for a while: end the helper process (tens of MB) until it's needed again.
+            val r = runInterruptible { queue.pollFirst(M.THUMB_HELPER_IDLE_S, java.util.concurrent.TimeUnit.SECONDS) }
+            if (r == null) { helper?.stop(); helper = null; continue }
             if (!waiting.containsKey(r.key)) continue
             if (helper == null || !helper.alive()) helper = Helper.start()
             val ok = helper?.make(r.path, r.px, r.out) ?: false
@@ -124,6 +129,7 @@ object Thumbnails {
     /** A PowerShell process that asks the Windows shell for thumbnails, one request per line. */
     private class Helper(val p: Process, val inp: BufferedWriter, val out: BufferedReader) {
         fun alive() = p.isAlive
+        fun stop() { runCatching { inp.close() }; runCatching { p.destroy() } }
 
         fun make(path: String, px: Int, dest: File): Boolean = try {
             inp.write("$path\t$px\t${dest.path}\n"); inp.flush()
@@ -185,6 +191,31 @@ while (§true) {
                 )
             } catch (_: Exception) { null }
         }
+    }
+}
+
+/** Pictures in memory, the least recently used dropped first, limited by their size in bytes. */
+class BitmapCache<K : Any>(private val maxBytes: Long) {
+    private val map = LinkedHashMap<K, ImageBitmap>(64, 0.75f, true)
+    var bytes = 0L; private set
+    private fun cost(b: ImageBitmap) = b.width.toLong() * b.height * 4
+    @Synchronized operator fun get(k: K): ImageBitmap? = map[k]
+    @Synchronized operator fun set(k: K, b: ImageBitmap) { map.put(k, b)?.let { bytes -= cost(it) }; bytes += cost(b); shrink(maxBytes) }
+    @Synchronized fun trim() = shrink(maxBytes / 8)
+    @Synchronized fun count() = map.size
+    // Dropped, not closed: one may still be on screen. Skia frees it once nothing uses it.
+    private fun shrink(limit: Long) { val it = map.entries.iterator(); while (bytes > limit && it.hasNext()) { bytes -= cost(it.next().value); it.remove() } }
+}
+
+/** Gives memory back to Windows while nobody is using the window. */
+object Memory {
+    @Volatile private var trimmed = false
+    fun active() { trimmed = false }
+    /** Once per idle spell: shrinks the picture caches, then a full collection, after which the JVM returns the free heap. */
+    fun idle() {
+        if (trimmed) return
+        trimmed = true
+        Thread.ofPlatform().daemon().name("memory-trim").start { Thumbnails.trim(); NativeIcons.trim(); System.gc() }
     }
 }
 

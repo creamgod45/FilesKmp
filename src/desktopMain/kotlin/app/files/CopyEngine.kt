@@ -15,7 +15,11 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration.Companion.milliseconds
 
 enum class OpKind { Copy, Move }
-enum class JobState { Queued, Running, Done, Failed, Cancelled }
+/** [Partial]: finished, but some items couldn't be copied (listed in [CopyJob.failures]); everything else was. */
+enum class JobState { Queued, Running, Done, Partial, Failed, Cancelled }
+
+/** One item that couldn't be copied or moved, and where it was meant to go. */
+class CopyFailure(val src: String, val dst: String, val reason: String, val denied: Boolean)
 
 /**
  * One copy or move task. Progress lives in plain atomics written by the worker;
@@ -32,6 +36,14 @@ class CopyJob(val id: Int, val kind: OpKind, val sources: List<String>, val dest
     /** True while the folders are still being read to count files and bytes. */
     @Volatile var scanning = true
     val cancelled = AtomicBoolean(false)
+    /** Items skipped because of an error; the job goes on without them. */
+    val failures: MutableList<CopyFailure> = java.util.concurrent.CopyOnWriteArrayList()
+    /** Where each source ended up (a name may have changed to avoid a conflict); only sources that made it completely. */
+    val results: MutableMap<String, String> = java.util.concurrent.ConcurrentHashMap()
+    /** Exact targets for a retry (source to destination); otherwise each source goes into [destDir] under its own name. */
+    @Volatile var targets: Map<String, String> = emptyMap()
+    /** Runs once the job ended with nothing left to retry (removes a drop's temporary files). */
+    @Volatile var cleanup: (() -> Unit)? = null
     var startedAt = 0L
     var finishedAt = 0L
     val devices: Set<String> = (sources.map { CopyEngine.deviceOf(it) } + CopyEngine.deviceOf(destDir)).toSet()
@@ -46,7 +58,8 @@ class CopyJob(val id: Int, val kind: OpKind, val sources: List<String>, val dest
     var uiTotalFiles by mutableStateOf(0L)
 
     val title: String
-        get() = "${if (kind == OpKind.Copy) "Copying" else "Moving"} ${sources.size} item${if (sources.size == 1) "" else "s"} to ${Fs.displayName(destDir)}"
+        get() = if (S.zh) "${if (kind == OpKind.Copy) "複製" else "移動"} ${sources.size} 個項目到 ${Fs.displayName(destDir)}"
+            else "${if (kind == OpKind.Copy) "Copying" else "Moving"} ${sources.size} item${if (sources.size == 1) "" else "s"} to ${Fs.displayName(destDir)}"
 }
 
 object CopyEngine {
@@ -105,8 +118,10 @@ object CopyEngine {
         return root.trim('\\').substringBefore('\\').lowercase().ifEmpty { root }
     }
 
-    fun submit(kind: OpKind, sources: List<String>, destDir: String): CopyJob {
+    fun submit(kind: OpKind, sources: List<String>, destDir: String, targets: Map<String, String> = emptyMap(), cleanup: (() -> Unit)? = null): CopyJob {
         val job = CopyJob(nextId++, kind, sources, destDir)
+        job.targets = targets
+        job.cleanup = cleanup
         jobs.add(0, job)
         schedule()
         return job
@@ -118,6 +133,14 @@ object CopyEngine {
             job.state = JobState.Cancelled
             schedule()
         }
+    }
+
+    /** Tries the items that failed once more, to the same places. */
+    fun retry(job: CopyJob): CopyJob? {
+        val left = job.failures.toList()
+        if (left.isEmpty()) return null
+        jobs.remove(job)
+        return submit(job.kind, left.map { it.src }, job.destDir, left.associate { it.src to it.dst }, job.cleanup)
     }
 
     fun clearFinished() {
@@ -136,7 +159,11 @@ object CopyEngine {
                 scope.launch {
                     try {
                         run(job)
-                        job.state = if (job.cancelled.get()) JobState.Cancelled else JobState.Done
+                        job.state = when {
+                            job.cancelled.get() -> JobState.Cancelled
+                            job.failures.isNotEmpty() -> JobState.Partial
+                            else -> JobState.Done
+                        }
                     } catch (e: Throwable) {
                         job.error = e.message ?: e.toString()
                         job.state = if (job.cancelled.get()) JobState.Cancelled else JobState.Failed
@@ -144,6 +171,7 @@ object CopyEngine {
                         job.finishedAt = System.nanoTime()
                         synchronized(lock) { job.devices.forEach { d -> busy[d] = ((busy[d] ?: 1) - 1).coerceAtLeast(0) } }
                         tick()
+                        if (job.state == JobState.Done || job.state == JobState.Cancelled) runCatching { job.cleanup?.invoke() }
                         onJobFinished?.invoke(job)
                         schedule()
                     }
@@ -169,74 +197,154 @@ object CopyEngine {
 
     // ---------------------------------------------------------------- worker
 
-    private class Planned(val src: Path, val dst: Path, val size: Long, val isDir: Boolean)
+    private class Planned(val src: Path, val dst: Path, val size: Long, val isDir: Boolean, val root: String)
 
+    /** A junction or mounted folder: its contents live elsewhere. (OneDrive folders are reparse points too, but resolve to themselves.) */
+    private fun isJunction(dir: Path, attrs: BasicFileAttributes): Boolean {
+        if (!attrs.isOther) return false
+        return runCatching {
+            val parent = dir.toAbsolutePath().parent ?: return false
+            !dir.toRealPath().toString().equals(parent.toRealPath().resolve(dir.fileName).toString(), ignoreCase = true)
+        }.getOrDefault(true)
+    }
+
+    private fun reasonOf(e: Throwable): String = when (e) {
+        is AccessDeniedException -> tr("Access denied", "權限不足")
+        is NoSuchFileException -> tr("Not found", "找不到此項目")
+        is FileSystemException -> e.reason?.trim() ?: e.message ?: e.javaClass.simpleName
+        else -> e.message ?: e.javaClass.simpleName
+    }
+
+    /**
+     * Copies or moves everything it can. An item that fails (no permission, in use, …) is noted in
+     * [CopyJob.failures] and the rest goes on. A move only ever deletes sources whose copy is complete.
+     * Only a full or vanished destination ends the job early.
+     */
     fun run(job: CopyJob) {
         val destRoot = Paths.get(job.destDir)
         val plan = ArrayList<Planned>()
-        val sameDeviceMoves = ArrayList<Pair<Path, Path>>()
-        for (s in job.sources) {
-            val src = Paths.get(s)
-            var dst = destRoot.resolve(src.fileName.toString())
-            if (src.toAbsolutePath() == dst.toAbsolutePath() || Files.exists(dst)) {
-                if (job.kind == OpKind.Move && src.toAbsolutePath() == dst.toAbsolutePath()) continue
-                dst = uniqueCopyName(dst)
-            }
-            if (job.kind == OpKind.Move && src.root == destRoot.root) {
-                sameDeviceMoves += src to dst
-                continue
-            }
+        val renames = ArrayList<Pair<Path, Path>>()
+        val taken = HashSet<String>()
+        fun fail(src: Path, dst: Path, e: Throwable) { job.failures += CopyFailure(src.toString(), dst.toString(), reasonOf(e), e is AccessDeniedException) }
+
+        fun plan(src: Path, dst: Path) {
             // Count sizes in the same pass that builds the plan (no separate scan racing the copy).
             Files.walkFileTree(src, object : SimpleFileVisitor<Path>() {
+                fun target(p: Path): Path = if (p == src) dst else dst.resolve(src.relativize(p).toString())
                 override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
-                    plan += Planned(dir, dst.resolve(src.relativize(dir).toString()), 0, true)
+                    if (job.cancelled.get()) return FileVisitResult.TERMINATE
+                    if (dir != src && isJunction(dir, attrs)) {
+                        job.failures += CopyFailure(dir.toString(), target(dir).toString(), tr("A link to another folder; not followed", "這是指向其他資料夾的連結，未跟隨"), false)
+                        return FileVisitResult.SKIP_SUBTREE
+                    }
+                    plan += Planned(dir, target(dir), 0, true, src.toString())
                     return FileVisitResult.CONTINUE
                 }
                 override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                    val target = if (file == src) dst else dst.resolve(src.relativize(file).toString())
-                    plan += Planned(file, target, attrs.size(), false)
+                    if (job.cancelled.get()) return FileVisitResult.TERMINATE
+                    plan += Planned(file, target(file), attrs.size(), false, src.toString())
                     job.totalBytes.addAndGet(attrs.size())
                     job.totalFiles.incrementAndGet()
                     return FileVisitResult.CONTINUE
                 }
-                override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult = FileVisitResult.CONTINUE
+                override fun visitFileFailed(file: Path, exc: IOException): FileVisitResult { fail(file, target(file), exc); return FileVisitResult.CONTINUE }
+                // Part of the folder couldn't be read: what was read is still copied.
+                override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult { if (exc != null) fail(dir, target(dir), exc); return FileVisitResult.CONTINUE }
             })
         }
-        job.totalFiles.addAndGet(sameDeviceMoves.size.toLong())
-        job.scanning = false
+
+        for (s in job.sources) {
+            if (job.cancelled.get()) return
+            val src = Paths.get(s).toAbsolutePath()
+            val fixed = job.targets[s]
+            var dst = fixed?.let { Paths.get(it) } ?: destRoot.resolve(src.fileName.toString())
+            try {
+                if (destRoot.toAbsolutePath().startsWith(src)) {
+                    job.failures += CopyFailure(s, dst.toString(), tr("The destination is inside this folder", "目的地位於此資料夾之內"), false); continue
+                }
+                if (fixed == null) {
+                    if (job.kind == OpKind.Move && src == dst.toAbsolutePath()) continue
+                    // Two sources can share a name (search results, tags): neither may overwrite the other.
+                    while (Files.exists(dst, LinkOption.NOFOLLOW_LINKS) || dst.toString().lowercase() in taken) dst = uniqueCopyName(dst, taken)
+                }
+                // A retry replaces only what this job left there (same size), never a different file made since.
+                else if (Files.isRegularFile(dst) && Files.isRegularFile(src) && Files.size(dst) != Files.size(src)) dst = uniqueCopyName(dst, taken)
+                taken += dst.toString().lowercase()
+                // On a retry the folder is already there: its missing contents are copied into it.
+                if (job.kind == OpKind.Move && src.root == destRoot.toAbsolutePath().root && !Files.exists(dst)) { renames += src to dst; job.totalFiles.incrementAndGet() }
+                else plan(src, dst)
+            } catch (e: Exception) { fail(src, dst, e) }
+        }
         // Moves inside one drive are just renames.
-        for ((src, dst) in sameDeviceMoves) {
+        for ((src, dst) in renames) {
             if (job.cancelled.get()) return
             job.currentFile = src.fileName.toString()
-            Files.move(src, dst)
-            job.doneFiles.incrementAndGet()
+            try { withRetry { Files.move(src, dst) }; job.results[src.toString()] = dst.toString(); job.doneFiles.incrementAndGet() }
+            catch (_: DirectoryNotEmptyException) {
+                // The folder lives on another volume mounted under this drive letter: copy it, then delete.
+                job.totalFiles.decrementAndGet()
+                try { plan(src, dst) } catch (e: Exception) { fail(src, dst, e) }
+            } catch (e: Exception) { fail(src, dst, e) }
         }
+        job.scanning = false
+
+        val failedDirs = HashSet<Path>()
+        val copied = ArrayList<Planned>()
         for (item in plan) {
             if (job.cancelled.get()) return
-            if (item.isDir) {
-                Files.createDirectories(item.dst)
-                continue
+            // Under a folder that couldn't be created: that folder is the one failure to report and retry.
+            if (item.dst.parent in failedDirs) { if (item.isDir) failedDirs.add(item.dst); continue }
+            try {
+                if (item.isDir) Files.createDirectories(item.dst)
+                else {
+                    job.currentFile = item.src.fileName.toString()
+                    val before = job.doneBytes.get()
+                    try { withRetry { job.doneBytes.set(before); copyFile(item.src, item.dst, item.size, job.doneBytes, job.cancelled) } }
+                    catch (e: Exception) { job.doneBytes.set(before); throw e }
+                    if (job.cancelled.get()) return
+                    copied += item
+                    job.doneFiles.incrementAndGet()
+                }
+            } catch (e: Exception) {
+                if (job.cancelled.get()) return
+                fail(item.src, item.dst, e)
+                if (item.isDir) failedDirs.add(item.dst)
+                if (!Files.isDirectory(destRoot)) throw IOException(tr("The destination is no longer available", "目的地已無法使用"))
+                if (e !is AccessDeniedException && !item.isDir && runCatching { Files.getFileStore(destRoot).usableSpace < item.size }.getOrDefault(false))
+                    throw IOException(tr("Not enough free space on the destination", "目的地磁碟空間不足"))
             }
-            job.currentFile = item.src.fileName.toString()
-            copyFile(item.src, item.dst, item.size, job.doneBytes, job.cancelled)
-            job.doneFiles.incrementAndGet()
         }
-        if (job.kind == OpKind.Move && !job.cancelled.get()) {
-            for (s in job.sources) {
-                val f = File(s)
-                if (f.exists() && plan.any { it.src == f.toPath() }) f.deleteRecursively()
+        if (job.kind == OpKind.Move) {
+            for (item in copied) {
+                try {
+                    if (Files.size(item.dst) != Files.size(item.src)) throw IOException(tr("The file changed while it was being moved; the original was kept", "檔案在移動時有變動，已保留原始檔"))
+                    runCatching { Files.getFileAttributeView(item.src, java.nio.file.attribute.DosFileAttributeView::class.java)?.let { v -> if (v.readAttributes().isReadOnly) v.setReadOnly(false) } }
+                    withRetry { Files.delete(item.src) }
+                } catch (e: Exception) { fail(item.src, item.dst, e) }
             }
+            // Folders go only once they are empty (deepest first): anything that wasn't copied stays where it was.
+            for (item in plan.asReversed()) if (item.isDir) try { Files.delete(item.src) } catch (_: Exception) {}
+        }
+        val bad = job.failures.map { Paths.get(it.src) }
+        for (item in plan) if (item.src.toString() == item.root && bad.none { it.startsWith(item.src) }) job.results[item.root] = item.dst.toString()
+    }
+
+    /** A scanner or indexer may hold a file for a moment: a few short retries. A missing permission is not retried. */
+    private fun withRetry(block: () -> Unit) {
+        for (attempt in 0..2) try { block(); return } catch (e: FileSystemException) {
+            if (attempt == 2 || e is AccessDeniedException || e is NoSuchFileException || e is DirectoryNotEmptyException) throw e
+            Thread.sleep(80L * (attempt + 1))
         }
     }
 
-    fun uniqueCopyName(dst: Path): Path {
+    fun uniqueCopyName(dst: Path, taken: Set<String> = emptySet()): Path {
         val name = dst.fileName.toString()
         val isDir = Files.isDirectory(dst)
         val base = if (isDir || !name.contains('.')) name else name.substringBeforeLast('.')
         val ext = if (isDir || !name.contains('.')) "" else "." + name.substringAfterLast('.')
         var candidate = dst.resolveSibling("$base - Copy$ext")
         var i = 2
-        while (Files.exists(candidate)) {
+        while (Files.exists(candidate, LinkOption.NOFOLLOW_LINKS) || candidate.toString().lowercase() in taken) {
             candidate = dst.resolveSibling("$base - Copy ($i)$ext"); i++
         }
         return candidate
@@ -261,10 +369,10 @@ object CopyEngine {
         } catch (e: IOException) {
             if (cancelled.get()) throw e
             done.set(before)
-            pipelinedCopy(src, dst, size, done, cancelled, direct = false)
+            buffered(src, dst, size, done, cancelled)
         } catch (e: UnsupportedOperationException) {
             done.set(before)
-            pipelinedCopy(src, dst, size, done, cancelled, direct = false)
+            buffered(src, dst, size, done, cancelled)
         }
         try {
             Files.setLastModifiedTime(dst, Files.getLastModifiedTime(src))
@@ -273,25 +381,36 @@ object CopyEngine {
         if (cancelled.get()) Files.deleteIfExists(dst)
     }
 
+    /** Never leaves half a file behind when it fails. */
+    private fun buffered(src: Path, dst: Path, size: Long, done: AtomicLong, cancelled: AtomicBoolean) {
+        try { pipelinedCopy(src, dst, size, done, cancelled, direct = false) }
+        catch (e: Exception) { runCatching { Files.deleteIfExists(dst) }; throw e }
+    }
+
     /** Windows copy routine; progress for big files comes from watching the destination grow. */
     private fun windowsCopy(src: Path, dst: Path, size: Long, done: AtomicLong, cancelled: AtomicBoolean) {
         val before = done.get()
+        val copier = Thread.currentThread()
         val watcher = if (size >= M.DIRECT_IO_THRESHOLD) Thread.ofVirtual().start {
             try {
                 while (true) {
                     Thread.sleep(M.PROGRESS_INTERVAL_MS)
                     val now = try { Files.size(dst) } catch (_: Exception) { 0L }
                     done.set(before + now.coerceAtMost(size))
+                    // INTERRUPTIBLE below: Windows stops the copy at once and removes the partial file.
+                    if (cancelled.get()) { copier.interrupt(); break }
                 }
             } catch (_: InterruptedException) {
             }
         } else null
         try {
             if (cancelled.get()) return
-            Files.copy(src, dst, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES)
+            Files.copy(src, dst, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES, com.sun.nio.file.ExtendedCopyOption.INTERRUPTIBLE)
         } finally {
             watcher?.interrupt()
+            Thread.interrupted()
             watcher?.join()
+            Thread.interrupted()
             done.set(before + size)
         }
     }
@@ -320,8 +439,10 @@ object CopyEngine {
         val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>(null)
         val threads = (0 until workers).map { w ->
             Thread.ofPlatform().name("copy-io-$w").start {
-                try {
-                    val buf = ByteBuffer.allocateDirect((chunk + align).toInt()).alignedSlice(align.toInt())
+                // The buffer goes back to Windows as soon as the file is done; a direct ByteBuffer would
+                // stay until some later garbage collection, piling up over many big files.
+                try { java.lang.foreign.Arena.ofConfined().use { arena ->
+                    val buf = arena.allocate(chunk, align).asByteBuffer()
                     FileChannel.open(src, readOpts).use { input ->
                         FileChannel.open(dst, writeOpts).use { output ->
                             while (!cancelled.get() && failure.get() == null) {
@@ -347,7 +468,7 @@ object CopyEngine {
                             }
                         }
                     }
-                } catch (t: Throwable) {
+                } } catch (t: Throwable) {
                     failure.compareAndSet(null, t)
                 }
             }

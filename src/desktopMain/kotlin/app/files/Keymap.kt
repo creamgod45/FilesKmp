@@ -134,7 +134,9 @@ object Keymap {
         val list = actionsFor(key)
         if (list.isEmpty()) return false
         ErrorLog.crumb("key $key → ${list.firstOrNull { it.enabled(s) }?.id ?: "(nothing enabled)"}")
-        list.firstOrNull { it.enabled(s) }?.run?.invoke(s)
+        val cmd = list.firstOrNull { it.enabled(s) }
+        // From the keyboard, a paste goes to the pane or tab under the pointer (IncomingUi.kt).
+        if (cmd?.id == "PasteItem") s.pasteHere() else cmd?.run?.invoke(s)
         return true
     }
 

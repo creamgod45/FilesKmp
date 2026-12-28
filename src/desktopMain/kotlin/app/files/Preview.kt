@@ -27,7 +27,7 @@ fun PreviewBox(item: FileItem) {
         if (item.isDir) return@LaunchedEffect
         if (item.ext in FsExtra.imageExt && item.size < M.PREVIEW_MAX_BYTES) {
             image = withContext(Dispatchers.IO) {
-                runCatching { org.jetbrains.skia.Image.makeFromEncoded(File(item.path).readBytes()).toComposeImageBitmap() }.getOrNull()
+                runCatching { org.jetbrains.skia.Image.makeFromEncoded(File(item.path).readBytes()).use { it.toComposeImageBitmap() } }.getOrNull()
             }
         } else if (item.ext in FsExtra.textExt) {
             text = withContext(Dispatchers.IO) { FsExtra.readTextPreview(item.path) }

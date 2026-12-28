@@ -66,7 +66,9 @@ object FsExtra {
     // ---------------------------------------------------------------- zip
 
     /** Compresses [paths] into [zip] (folders keep their structure). */
-    fun compress(paths: List<String>, zip: File, cancelled: () -> Boolean = { false }) {
+    /** Zips [paths]; returns the files that could not be read (the archive has everything else). */
+    fun compress(paths: List<String>, zip: File, cancelled: () -> Boolean = { false }): List<String> {
+        val skipped = ArrayList<String>()
         ZipOutputStream(zip.outputStream().buffered(1 shl 20)).use { out ->
             for (p in paths) {
                 val root = Paths.get(p)
@@ -81,17 +83,27 @@ object FsExtra {
                     override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
                         if (cancelled()) return FileVisitResult.TERMINATE
                         if (file.toAbsolutePath() == zip.toPath().toAbsolutePath()) return FileVisitResult.CONTINUE
-                        val e = ZipEntry(base.relativize(file).toString().replace('\\', '/'))
-                        e.time = attrs.lastModifiedTime().toMillis()
-                        out.putNextEntry(e)
-                        Files.copy(file, out)
-                        out.closeEntry()
+                        // Opened before its entry is written: one that can't be read is left out, and the rest goes on.
+                        val inp = try { Files.newInputStream(file) } catch (_: java.io.IOException) { skipped += file.toString(); return FileVisitResult.CONTINUE }
+                        inp.use {
+                            val e = ZipEntry(base.relativize(file).toString().replace('\\', '/'))
+                            e.time = attrs.lastModifiedTime().toMillis()
+                            out.putNextEntry(e)
+                            val buf = ByteArray(1 shl 16)
+                            while (!cancelled()) {
+                                val n = try { it.read(buf) } catch (_: java.io.IOException) { skipped += file.toString(); -1 }
+                                if (n < 0) break
+                                out.write(buf, 0, n)
+                            }
+                            out.closeEntry()
+                        }
                         return FileVisitResult.CONTINUE
                     }
-                    override fun visitFileFailed(file: Path, exc: java.io.IOException) = FileVisitResult.CONTINUE
+                    override fun visitFileFailed(file: Path, exc: java.io.IOException): FileVisitResult { skipped += file.toString(); return FileVisitResult.CONTINUE }
                 })
             }
         }
+        return skipped
     }
 
     fun uniqueSibling(dir: File, base: String, ext: String): File {
@@ -143,12 +155,13 @@ object FsExtra {
         val queue = ArrayDeque<String>().apply { add(root) }
         while (queue.isNotEmpty() && found < limit && !cancelled()) {
             val dir = queue.removeFirst()
+            val prefix = FastDir.folderPrefix(dir)
             val ok = FastDir.forEach(dir, { cancelled() || found >= limit }) { e ->
                 val path = if (dir.endsWith("\\")) dir + e.name else dir + "\\" + e.name
                 if (e.isDir && !e.isReparse && !(e.name.equals("\$Recycle.Bin", true) || e.name.equals("System Volume Information", true) || e.name.equals("WinSxS", true)))
                     queue.add(path)
                 val c = SearchQuery.Candidate(e.name, if (caseSensitive) e.name else e.name.lowercase(), e.isDir, e.size, e.modified, e.created) { path }
-                if (q.matches(c)) { batch += FastDir.toItem(dir, e); found++ }
+                if (q.matches(c)) { batch += FastDir.toItem(prefix, e); found++ }
                 if (System.currentTimeMillis() - lastFlush > 200) flush()
             }
             if (!ok && !FastDir.available) {

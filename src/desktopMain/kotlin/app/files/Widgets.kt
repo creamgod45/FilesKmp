@@ -210,7 +210,7 @@ fun FileIcon(item: FileItem, size: Dp) {
             contentScale = androidx.compose.ui.layout.ContentScale.Fit,
         )
     } else {
-        Icon(iconFor(item), null, Modifier.size(size), tint = fileTint(item))
+        TypeIcon(item, size, px)
     }
 }
 
@@ -228,6 +228,10 @@ class MenuEntry(
     val image: androidx.compose.ui.graphics.ImageBitmap? = null,
     /** Entries that take a moment to get (Windows' menu): shown in place once loaded. */
     val loader: (suspend () -> List<MenuEntry>)? = null,
+    /** Shown as an icon button in the row at the top of the menu, as Windows 11 does. */
+    val quick: Boolean = false,
+    /** Red: it removes something. */
+    val danger: Boolean = false,
     val action: () -> Unit = {},
 )
 

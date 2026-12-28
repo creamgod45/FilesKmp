@@ -4,13 +4,13 @@ import java.nio.file.Files
 import java.util.zip.ZipFile
 
 plugins {
-    kotlin("multiplatform") version "2.4.21"
-    id("org.jetbrains.compose") version "1.12.2"
-    id("org.jetbrains.kotlin.plugin.compose") version "2.4.21"
+    kotlin("multiplatform") version "2.5.0"
+    id("org.jetbrains.compose") version "1.13.0"
+    id("org.jetbrains.kotlin.plugin.compose") version "2.5.0"
 }
 
 group = "app.files"
-version = providers.gradleProperty("appVersion").getOrElse("1.3.0")
+version = providers.gradleProperty("appVersion").getOrElse("1.5.0")
 val windowsArch = when (System.getProperty("os.arch").lowercase()) {
     "amd64", "x86_64" -> "x64"
     "aarch64", "arm64" -> "arm64"
@@ -36,6 +36,18 @@ val windowJvmOptions = listOf(
     "--enable-native-access=ALL-UNNAMED",
 )
 
+// Less memory for the same speed (docs/PERFORMANCE.md has the measurements): the serial collector keeps no
+// large side tables and stops for milliseconds at this heap size, object headers take 8 bytes instead of 12,
+// the heap follows what is in use, and threads don't keep big copy buffers after reading or writing.
+val memoryJvmOptions = listOf(
+    "-XX:+UseSerialGC",
+    "-XX:+UseCompactObjectHeaders",
+    "-Xms32m",
+    "-XX:MinHeapFreeRatio=10",
+    "-XX:MaxHeapFreeRatio=25",
+    "-Djdk.nio.maxCachedBufferSize=1048576",
+)
+
 // fileskmp-version.txt in the jar: the app compares it with the last run's version (Updates.kt).
 val versionResource by tasks.registering {
     val out = layout.buildDirectory.dir("generated/version")
@@ -53,21 +65,25 @@ kotlin {
         val desktopMain by getting {
             resources.srcDir(versionResource)
             dependencies {
-                implementation("org.jetbrains.compose.desktop:desktop-jvm-windows-$windowsArch:1.12.2")
-                implementation("org.jetbrains.compose.material3:material3:1.9.0")
+                implementation("org.jetbrains.compose.desktop:desktop-jvm-windows-$windowsArch:1.13.0")
+                // Skia for this PC's architecture only: the default brings every platform's library along (43 MB).
+                implementation("org.jetbrains.skiko:skiko-awt-runtime-windows-$windowsArch:0.156.1")
+                implementation("org.jetbrains.compose.material3:material3:1.13.0")
                 implementation("org.jetbrains.compose.material:material-icons-extended:1.7.3")
-                implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.10.2")
+                implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.11.0")
                 // AI shortcut assistant (AiAgent.kt): Claude Messages API with a fixed tool set.
-                implementation("com.anthropic:anthropic-java:3.2.0")
+                implementation("com.anthropic:anthropic-java:3.27.0")
             }
         }
     }
 }
 
+configurations.matching { it.name == "desktopRuntimeClasspath" }.configureEach { exclude(group = "org.jetbrains.skiko", module = "skiko-awt-runtime-all") }
+
 compose.desktop {
     application {
         mainClass = "app.files.MainKt"
-        jvmArgs += listOf("-Dfile.encoding=UTF-8") + windowJvmOptions
+        jvmArgs += listOf("-Dfile.encoding=UTF-8") + windowJvmOptions + memoryJvmOptions
     }
 }
 
@@ -195,7 +211,7 @@ val windowsApp by tasks.registering {
             "--java-options", "-Dsun.stdout.encoding=UTF-8",
             // The exe's description is what Task Manager lists the process as: keep it the name.
             "--description", "FilesKmp",
-        ) + productArgs + windowJvmOptions.flatMap { listOf("--java-options", it) }
+        ) + productArgs + (windowJvmOptions + memoryJvmOptions).flatMap { listOf("--java-options", it) }
         runJpackage(cmd, "jpackage")
         val dest = layout.buildDirectory.dir("FilesKmp").get().asFile
         dest.deleteRecursively()

@@ -80,7 +80,7 @@ object QuickLook {
         return when {
             item.isDir -> QlContent.Message(S.items(f.list()?.size ?: 0))
             ext in FsExtra.imageExt && f.length() < 8 * M.PREVIEW_MAX_BYTES ->
-                org.jetbrains.skia.Image.makeFromEncoded(f.readBytes()).toComposeImageBitmap().let { QlContent.Picture(it) }
+                org.jetbrains.skia.Image.makeFromEncoded(f.readBytes()).use { it.toComposeImageBitmap() }.let { QlContent.Picture(it) }
             ext == "md" || ext == "markdown" || ext == "mdx" || ext == "mkd" -> {
                 val src = text(f) as QlContent.Text
                 QlContent.Markdown(Markdown.parse(src.lines.joinToString("\n")), src, f.parentFile)

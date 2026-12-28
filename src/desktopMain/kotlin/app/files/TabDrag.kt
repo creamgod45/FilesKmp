@@ -46,8 +46,13 @@ class TabDrag(val tab: Tab, val title: String) {
     var pos by mutableStateOf(Offset.Zero)
 }
 
-class FileDrag(val paths: List<String>) {
+class FileDrag(val paths: List<String>, /** Started in another program. */ val external: Boolean = false) {
+    var kind = ClipKind.Files
+    /** The files of an [external] drag as far as Windows shows them before the drop. */
+    var peek: List<String> = emptyList()
     var pos by mutableStateOf(Offset.Zero)
+    /** One folder (looked up once, not at every pointer move). */
+    internal val single = paths.size == 1 && runCatching { java.io.File(paths[0]).isDirectory }.getOrDefault(false)
     /** The files were cut: dropping moves them, wherever they land. */
     var move by mutableStateOf(false)
 
@@ -58,12 +63,12 @@ class FileDrag(val paths: List<String>) {
     fun movesInto(folder: String): Boolean = when {
         DragKeys.ctrl -> false
         DragKeys.shift || move -> true
-        else -> paths.all { sameVolume(it, folder) }
+        else -> (paths.ifEmpty { peek }).let { l -> l.isNotEmpty() && l.all { sameVolume(it, folder) } }
     }
 }
 
 /** A single folder being dragged can also be dropped on the file area to open it in a new split pane. */
-val FileDrag.splitsPane: Boolean get() = paths.size == 1 && runCatching { java.io.File(paths[0]).isDirectory }.getOrDefault(false)
+val FileDrag.splitsPane: Boolean get() = !external && paths.size == 1 && single
 
 /** Opens [path] in a new pane on the [zone] side of the current tab (same merge as a dragged tab). */
 fun AppState.dropFolderIntoPanes(path: String, zone: SplitZone) {
@@ -71,13 +76,50 @@ fun AppState.dropFolderIntoPanes(path: String, zone: SplitZone) {
     mergeIntoPanes(currentTab, moving, zone)
 }
 
-/** Ends a file drag: onto a folder row copies/moves; a lone folder onto the file area splits. */
+/** Where a drop would land: a folder, and what to highlight. */
+class DropSpot(val folder: String, val rect: Rect)
+
+/**
+ * The folder under the pointer: a sidebar folder, a folder in a list, a tab, or the pane itself. Null over
+ * anything else, over the dragged items themselves, and over the folder they already are in (unless Ctrl copies them).
+ */
+fun AppState.dropSpot(d: FileDrag): DropSpot? {
+    fun ok(f: String): Boolean {
+        val from = d.paths.ifEmpty { d.peek }
+        if (f.startsWith("::") || NetworkFs.isServer(f) || from.any { it.equals(f, true) || f.startsWith(it.trimEnd('\\') + "\\", true) }) return false
+        return DragKeys.ctrl || from.isEmpty() || !from.all { Fs.parent(it)?.trimEnd('\\').equals(f.trimEnd('\\'), true) }
+    }
+    folderDropRects.entries.firstOrNull { it.value.contains(d.pos) }?.let { return if (ok(it.key)) DropSpot(it.key, it.value) else null }
+    rowDropRects.values.firstOrNull { it.second.contains(d.pos) }?.let { (f, r) -> if (ok(f)) return DropSpot(f, r) }
+    tabRects.entries.firstOrNull { it.key in tabs && it.value.contains(d.pos) }?.let { return if (ok(it.key.active.location)) DropSpot(it.key.active.location, it.value) else null }
+    // A lone folder near an edge opens in a split there; elsewhere it goes into the pane like any file.
+    if (nearSplitEdge(d)) return null
+    val pane = paneUnder(d.pos) ?: return null
+    return if (ok(pane.location)) DropSpot(pane.location, paneRects[pane] ?: return null) else null
+}
+
+private fun AppState.nearSplitEdge(d: FileDrag): Boolean {
+    val a = paneAreaRect
+    if (!d.splitsPane || a.isEmpty || !a.contains(d.pos)) return false
+    val fx = (d.pos.x - a.left) / a.width; val fy = (d.pos.y - a.top) / a.height
+    return minOf(fx, 1 - fx, fy, 1 - fy) < 0.18f
+}
+
+/** Ends a file drag: onto a folder, pane or tab copies/moves; a lone folder onto the rest of the file area splits. */
 fun AppState.finishFileDrag() {
     val d = fileDrag ?: return
     fileDrag = null
-    val target = folderDropRects.entries.firstOrNull { it.value.contains(d.pos) }?.key
-    if (target != null) { dropFiles(d.paths, target, d.movesInto(target)); return }
+    dropSpot(d)?.let { dropFiles(d.paths, it.folder, d.movesInto(it.folder)); return }
     if (d.splitsPane) splitZoneAt(d.pos, paneAreaRect)?.let { dropFolderIntoPanes(d.paths[0], it) }
+}
+
+/** Follows the pointer; past the window's edge the drag becomes a Windows one (drop on the desktop, in Explorer, a mail, …). */
+fun AppState.moveFileDrag(pos: Offset) {
+    val d = fileDrag ?: return
+    if (d.external) return
+    d.pos = pos
+    val out = dragOut
+    if (out != null && !windowRect.isEmpty && !windowRect.contains(pos) && draggedOut == null) { fileDrag = null; if (!out(d.paths)) fileDrag = d }
 }
 
 /**
@@ -143,20 +185,15 @@ object DragKeys {
     }
 }
 
-/** The folder row under the pointer while files are dragged. */
-fun AppState.fileDropTarget(): String? {
-    val d = fileDrag ?: return null
-    return folderDropRects.entries.firstOrNull { it.value.contains(d.pos) }?.key
-}
-
 /** Highlights the folder row files would drop into, and a chip beside the pointer saying copy or move. */
 @Composable
 fun FileDragOverlay(s: AppState) {
     val d = s.fileDrag ?: return
-    val target = s.fileDropTarget()
+    val spot = s.dropSpot(d)
+    val target = spot?.folder
     val p = LocalPalette.current
     val density = LocalDensity.current
-    val rect = target?.let { s.folderDropRects[it] }
+    val rect = spot?.rect
     val zone = if (target == null && d.splitsPane) splitZoneAt(d.pos, s.paneAreaRect) else null
     if (zone != null) SplitPreview(zone, s.paneAreaRect)
     if (rect != null) with(density) {
@@ -169,7 +206,8 @@ fun FileDragOverlay(s: AppState) {
     }
     val mv = target?.let { d.movesInto(it) } ?: d.move
     val verb = if (S.zh) (if (mv) "移動" else "複製") else (if (mv) "Move" else "Copy")
-    val label = (if (d.paths.size == 1) java.io.File(d.paths[0]).name else (if (S.zh) "${d.paths.size} 個項目" else "${d.paths.size} items")) +
+    val names = d.paths.ifEmpty { d.peek }
+    val label = (if (names.isEmpty()) when (d.kind) { ClipKind.Text -> tr("Text", "文字"); ClipKind.Picture -> tr("Picture", "圖片"); else -> tr("Files", "檔案") } else if (names.size == 1) java.io.File(names[0]).name else tr("${names.size} items", "${names.size} 個項目")) +
         (if (zone != null) "  →  ${if (zone.arrangement == PaneArrangement.Vertical) S.splitVertical else S.splitHorizontal}" else "") +
         (if (target != null) "  →  $verb ${if (S.zh) "到" else "to"} ${java.io.File(target).name.ifEmpty { target }}" else "")
     Box(

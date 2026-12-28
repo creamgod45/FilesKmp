@@ -235,6 +235,14 @@ private suspend fun FlowRun.ffmpeg(exe: File, args: List<String>, duration: Doub
     log("   ✓ ${out.name}  ${Fs.sizeText(src.length())} → ${Fs.sizeText(out.length())}")
 }
 
+/** "75", "1:15" or "0:01:15" in seconds; null when empty. */
+private fun seconds(text: String): Double? {
+    val t = text.trim(); if (t.isEmpty()) return null
+    val parts = t.split(':').map { it.toDoubleOrNull()?.takeIf { n -> n >= 0 && n.isFinite() } }
+    if (parts.size > 3 || parts.any { it == null }) throw FlowStopped(tr("\"$t\" isn't a time like 75 or 1:15.", "「$t」不是像 75 或 1:15 這樣的時間。"))
+    return parts.fold(0.0) { a, b -> a * 60 + b!! }
+}
+
 private val nameArgHint = "（不含副檔名，可用標記）" to " (without extension; tokens allowed)"
 private val convertFormats = listOf("mp4", "mkv", "mov", "webm", "avi", "gif", "mp3", "m4a", "wav", "flac", "opus")
 private val heights = listOf("keep", "2160", "1440", "1080", "720", "480", "360")
@@ -284,6 +292,35 @@ internal fun videoActions(): List<FlowAction> = listOf(
             }
             args += out.path
             ffmpeg(exe, args, info.duration, src, out)
+        }
+    },
+    FlowAction("video.gif", "影片轉 GIF", "Video to GIF", CAT_VIDEO,
+        "把影片（或其中一段）做成循環播放的 GIF：可設定開始時間、長度、寬度與每秒張數。每部影片使用自己的色盤，顏色較準、檔案較小。",
+        "Makes a looping GIF from a video or a part of it: start, length, width and frames per second. Each video gets a palette of its own, for truer colours and a smaller file.",
+        listOf(ArgSpec("start", "開始時間（秒或 分:秒）", "Start (seconds or m:ss)", "text", "0"),
+            ArgSpec("length", "長度（秒；空白 = 到結尾）", "Length (seconds; empty = to the end)", "text", ""),
+            ArgSpec("width", "寬度（px，只縮小不放大）", "Width (px; only ever scaled down)", "number", 640),
+            ArgSpec("fps", "每秒張數", "Frames per second", "number", 12),
+            ArgSpec("quality", "畫質", "Quality", "choice", "high", listOf("high", "medium", "small")),
+            ArgSpec("loop", "循環播放", "Loop", "bool", true),
+            ArgSpec("name", "檔名" + nameArgHint.first, "File name" + nameArgHint.second, "text", "{item.stem}"),
+            ArgSpec("to", "目的資料夾", "Destination", "folder", "{item.parent}")),
+        changes = true, input = VType.Files, output = VType.Files) { st ->
+        val from = seconds(arg(st, "start")) ?: 0.0
+        val length = seconds(arg(st, "length"))
+        if (length != null && length <= 0.0) throw FlowStopped(tr("The length must be more than 0 seconds.", "長度必須大於 0 秒。"))
+        val w = int(st, "width", 640).coerceIn(16, 4096); val fps = (arg(st, "fps").trim().toDoubleOrNull() ?: 12.0).coerceIn(1.0, 50.0)
+        // Fewer colours and an ordered pattern compress better; error diffusion looks better.
+        val (colors, dither) = when (arg(st, "quality")) { "small" -> 64 to "bayer:bayer_scale=4"; "medium" -> 128 to "bayer:bayer_scale=3"; else -> 256 to "sierra2_4a" }
+        eachVideo(st, { "gif" }) { exe, src, out ->
+            val info = if (dryRun && !exe.isFile) Ffmpeg.Info(0.0, "h264", null, 0, 0, null, false) else Ffmpeg.probe(exe, src)
+            if (info.video == null) throw FlowStopped(tr("No video in this file.", "這個檔案沒有影片。"))
+            if (info.duration > 0 && from >= info.duration) throw FlowStopped(tr("The start is after the end of the video (${Ffmpeg.time(info.duration)}).", "開始時間超過影片長度（${Ffmpeg.time(info.duration)}）。"))
+            val left = (info.duration - from).coerceAtLeast(0.0)
+            val filter = "fps=${numText(fps)},scale='min($w,iw)':-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=$colors:stats_mode=diff[p];[b][p]paletteuse=dither=$dither:diff_mode=rectangle"
+            val args = (if (from > 0) listOf("-ss", numText(from)) else emptyList()) + (if (length != null) listOf("-t", numText(length)) else emptyList()) +
+                listOf("-i", src.path, "-an", "-vf", filter, "-loop", if (bool(st, "loop")) "0" else "-1", out.path)
+            ffmpeg(exe, args, if (length != null) minOf(length, left) else left, src, out)
         }
     },
     FlowAction("video.compress", "壓縮影片", "Compress video", CAT_VIDEO,
