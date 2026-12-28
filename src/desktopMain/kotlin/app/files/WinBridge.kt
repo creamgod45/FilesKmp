@@ -97,14 +97,17 @@ object Transfers {
         }
     }
 
-    /** Files for other programs: a plain file list, plus whether they were cut. */
-    class FilesOut(paths: List<String>, private val cut: Boolean) : Transferable {
+    /**
+     * Files for other programs: a plain file list, plus whether they were cut. A drag passes null for [cut]: that
+     * mark belongs to the clipboard, and with it Explorer sometimes copies where it would normally move.
+     */
+    class FilesOut(paths: List<String>, private val cut: Boolean?) : Transferable {
         private val files = paths.map { File(it) }
-        override fun getTransferDataFlavors() = arrayOf(DataFlavor.javaFileListFlavor, dropEffect)
-        override fun isDataFlavorSupported(f: DataFlavor) = f == DataFlavor.javaFileListFlavor || f == dropEffect
+        override fun getTransferDataFlavors() = if (cut == null) arrayOf(DataFlavor.javaFileListFlavor) else arrayOf(DataFlavor.javaFileListFlavor, dropEffect)
+        override fun isDataFlavorSupported(f: DataFlavor) = f in transferDataFlavors
         override fun getTransferData(f: DataFlavor): Any = when (f) {
             DataFlavor.javaFileListFlavor -> files
-            dropEffect -> ByteArrayInputStream(byteArrayOf(if (cut) 2 else 5, 0, 0, 0))
+            dropEffect -> ByteArrayInputStream(byteArrayOf(if (cut == true) 2 else 5, 0, 0, 0))
             else -> throw java.awt.datatransfer.UnsupportedFlavorException(f)
         }
     }

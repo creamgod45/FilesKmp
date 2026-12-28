@@ -42,6 +42,7 @@ Home provides widgets such as quick access, drives, and tags. Choose visible wid
    - Pasting goes to the pane or tab under the pointer. With the pointer elsewhere and several folders open, the app asks where; a setting always uses the active pane instead.
    - For text, it asks for a name and format (Markdown, TXT, HTML, JSON, CSV, XML, YAML).
    - You can also drag from the desktop, a browser, mail attachments and so on to a pane, folder or tab; the edge of a pane opens a split.
+   - It works the other way too: drag files out of the window onto the desktop, Explorer or another program. Windows' rules apply: the same drive moves, another drive copies; hold `Ctrl` to copy or `Shift` to move.
 3. Check progress and any options shown for conflicting names. Try a small selection first when planning a large operation. Files without permission or in use are skipped and listed on the job card, where you can retry them or continue as administrator; everything else is finished.
 4. Delete through the toolbar or context menu. Recycling depends on the location and Windows support. `Shift+Delete` permanently deletes items without sending them to the Recycle Bin.
 5. Press `Ctrl+Alt+R` to open the Recycle Bin, select items, and use Restore. Within the Recycle Bin, `Ctrl+Z` restores selected items; it is not a general undo for all file operations.

@@ -115,11 +115,15 @@ class WinDrop(private val s: AppState, private val window: java.awt.Window) : Dr
     /** Hands a drag that left the window to Windows. */
     private fun dragOut(paths: List<String>): Boolean {
         val c = host ?: return false
+        val started = System.nanoTime()
         val handler = object : TransferHandler() {
-            override fun createTransferable(c: JComponent?) = Transfers.FilesOut(paths, cut = false)
+            override fun createTransferable(c: JComponent?) = Transfers.FilesOut(paths, cut = null)
             override fun getSourceActions(c: JComponent?) = COPY_OR_MOVE or LINK
             override fun exportDone(source: JComponent?, data: java.awt.datatransfer.Transferable?, action: Int) {
                 s.draggedOut = null; s.fileDrag = null
+                source?.transferHandler = null
+                // Swing swallows what goes wrong while starting the drag and only says "nothing happened", at once.
+                if (action == NONE && System.nanoTime() - started < 50_000_000) ErrorLog.record(IllegalStateException("Windows did not start the drag"), "drag out")
                 // Explorer moves the files itself; only the listing needs a look. Nothing is ever deleted here.
                 s.refreshShown()
             }
@@ -127,8 +131,32 @@ class WinDrop(private val s: AppState, private val window: java.awt.Window) : Dr
         return runCatching {
             val at = java.awt.MouseInfo.getPointerInfo().location.also { javax.swing.SwingUtilities.convertPointFromScreen(it, c) }
             s.draggedOut = paths
+            val k = c.graphicsConfiguration?.defaultTransform?.scaleX ?: 1.0
+            handler.dragImage = chip(paths, k); handler.dragImageOffset = java.awt.Point((-14 * k).toInt(), (-10 * k).toInt())
+            // Swing asks the component for its handler when the drag starts; without this nothing can be dragged out.
+            c.transferHandler = handler
             handler.exportAsDrag(c, MouseEvent(c, MouseEvent.MOUSE_DRAGGED, System.currentTimeMillis(), java.awt.event.InputEvent.BUTTON1_DOWN_MASK, at.x, at.y, 0, false, MouseEvent.BUTTON1), TransferHandler.COPY)
             true
-        }.onFailure { s.draggedOut = null; ErrorLog.record(it, "drag out") }.getOrDefault(false)
+        }.onFailure { s.draggedOut = null; c.transferHandler = null; ErrorLog.record(it, "drag out") }.getOrDefault(false)
+    }
+
+    /** The label that follows the pointer outside the window: the file's name, or how many there are. */
+    private fun chip(paths: List<String>, scale: Double): java.awt.Image {
+        val text = if (paths.size == 1) java.io.File(paths[0]).name.ifEmpty { paths[0] }.let { if (it.length > 36) it.take(20) + "…" + it.takeLast(14) else it }
+            else tr("${paths.size} items", "${paths.size} 個項目")
+        val font = java.awt.Font(java.awt.Font.DIALOG, java.awt.Font.PLAIN, 13)
+        val probe = java.awt.image.BufferedImage(1, 1, java.awt.image.BufferedImage.TYPE_INT_ARGB).createGraphics()
+        val w = probe.getFontMetrics(font).stringWidth(text) + 24
+        probe.dispose()
+        val img = java.awt.image.BufferedImage((w * scale).toInt(), (30 * scale).toInt(), java.awt.image.BufferedImage.TYPE_INT_ARGB)
+        val g = img.createGraphics()
+        g.scale(scale, scale) // Windows shows this picture pixel for pixel
+        g.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON)
+        g.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING, java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+        g.color = java.awt.Color(0x25, 0x7d, 0xe0); g.fillRoundRect(0, 0, w, 30, 12, 12)
+        g.color = java.awt.Color.WHITE; g.font = font
+        g.drawString(text, 12, (30 - g.fontMetrics.height) / 2 + g.fontMetrics.ascent)
+        g.dispose()
+        return img
     }
 }
