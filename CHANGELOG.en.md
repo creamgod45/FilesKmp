@@ -36,6 +36,7 @@ Released entries are based on local Git tags and commit history. Dates are the c
 - Opening a file whose name contains characters such as `&` can no longer run part of the name as a command.
 - One failed file no longer stops a shortcut that handles several.
 - The right-click menu stays in place while Windows' entries load, and keys pressed in a menu no longer reach the list behind it.
+- Preview & clean for temporary files no longer removes files that were only just unpacked or copied there but carry an old modified date.
 - A delete started while another is running waits its turn instead of being ignored.
 
 ## [1.4.1] — 2026-12-07

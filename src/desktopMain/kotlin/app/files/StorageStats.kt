@@ -160,8 +160,8 @@ object Cleanup {
         return listOf(
             File(env("TEMP") ?: "$local\\Temp").let { temp ->
                 CleanupTarget("temp", t("Temporary files", "暫存檔案"), CleanupAudience.General, listOf(temp),
-                    t("Files programs left in %TEMP%. Only files untouched for 7 days are removed; files in use are skipped.",
-                        "程式留在 %TEMP% 的檔案。只移除 7 天以上未變動的檔案，使用中的檔案會略過。"),
+                    t("Files programs left in %TEMP%. Only files that have been there, unchanged, for 7 days are removed; files in use are skipped.",
+                        "程式留在 %TEMP% 的檔案。只移除放在那裡 7 天以上且未變動的檔案，使用中的檔案會略過。"),
                     safeDelete = SafeDeleteRule(listOf(temp), olderThanDays = 7))
             },
             CleanupTarget("shader", t("Graphics shader caches", "顯示卡著色器快取"), CleanupAudience.General,
@@ -340,9 +340,18 @@ class CleanPlan(val target: CleanupTarget, val files: List<Path>, val bytes: Lon
 object SafeCleaner {
     private fun isLinkLike(a: BasicFileAttributes) = a.isSymbolicLink || a.isOther
 
+    private fun cutoff(rule: SafeDeleteRule?) = rule?.olderThanDays?.let { System.currentTimeMillis() - it * 24L * 3600_000 }
+
+    /**
+     * Whether it arrived or changed after [cutoff]. Files unpacked or copied a minute ago keep their old
+     * "modified" date, so the date they were created here counts too.
+     */
+    private fun isRecent(a: BasicFileAttributes, cutoff: Long?) =
+        cutoff != null && maxOf(a.lastModifiedTime().toMillis(), a.creationTime().toMillis()) > cutoff
+
     fun plan(target: CleanupTarget, cancelled: () -> Boolean = { false }): CleanPlan {
         val rule = target.safeDelete ?: return CleanPlan(target, emptyList(), 0, 0, 0)
-        val cutoff = rule.olderThanDays?.let { System.currentTimeMillis() - it * 24L * 3600_000 }
+        val cutoff = cutoff(rule)
         val files = ArrayList<Path>()
         var bytes = 0L; var links = 0; var recent = 0
         for (root in rule.roots) {
@@ -359,7 +368,7 @@ object SafeCleaner {
                     override fun visitFile(f: Path, attrs: BasicFileAttributes): FileVisitResult {
                         when {
                             !attrs.isRegularFile -> links++
-                            cutoff != null && attrs.lastModifiedTime().toMillis() > cutoff -> recent++
+                            isRecent(attrs, cutoff) -> recent++
                             else -> { files.add(f); bytes += attrs.size() }
                         }
                         return FileVisitResult.CONTINUE
@@ -376,19 +385,20 @@ object SafeCleaner {
         val roots = plan.target.safeDelete?.roots.orEmpty().mapNotNull { r ->
             runCatching { r.toPath() to r.toPath().toRealPath() }.getOrNull()
         }
+        val cutoff = cutoff(plan.target.safeDelete)
         var removed = 0; var freed = 0L
         plan.files.forEachIndexed { i, f ->
             try {
                 val a = Files.readAttributes(f, BasicFileAttributes::class.java, java.nio.file.LinkOption.NOFOLLOW_LINKS)
                 val parentReal = f.parent.toRealPath()
                 val inside = roots.any { (root, real) -> f.startsWith(root) && parentReal.startsWith(real) }
-                if (a.isRegularFile && inside && Files.deleteIfExists(f)) { removed++; freed += a.size() }
+                if (a.isRegularFile && inside && !isRecent(a, cutoff) && Files.deleteIfExists(f)) { removed++; freed += a.size() }
             } catch (_: Exception) {
                 // In use, gone, or no longer inside its root: leave it.
             }
             if (i % 200 == 0) onProgress(i)
         }
-        // Empty folders, deepest first; never a root, never a link.
+        // Empty folders, deepest first; never a root, never a link, never one made recently (a program may be about to use it).
         for ((root, _) in roots) {
             try {
                 Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
@@ -396,7 +406,10 @@ object SafeCleaner {
                         if (dir != root && isLinkLike(attrs)) FileVisitResult.SKIP_SUBTREE else FileVisitResult.CONTINUE
                     override fun visitFileFailed(f: Path, e: IOException) = FileVisitResult.CONTINUE
                     override fun postVisitDirectory(dir: Path, e: IOException?): FileVisitResult {
-                        if (dir != root) runCatching { Files.delete(dir) } // fails (and is skipped) unless empty
+                        if (dir != root) runCatching {
+                            val made = Files.readAttributes(dir, BasicFileAttributes::class.java).creationTime().toMillis()
+                            if (cutoff == null || made <= cutoff) Files.delete(dir) // fails (and is skipped) unless empty
+                        }
                         return FileVisitResult.CONTINUE
                     }
                 })

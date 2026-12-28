@@ -1368,6 +1368,19 @@ ootlink is a junction to victim used as a root.
  */
 fun safeCleanerTest(dir: File) {
     val cache = File(dir, "cache"); val victim = File(dir, "victim")
+    // Ages: "old" was made and changed long ago; "unpacked" keeps an old date but only just arrived.
+    val aged = File(dir, "aged").apply { deleteRecursively(); mkdirs() }
+    val longAgo = java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() - 30L * 24 * 3600_000)
+    fun made(path: String, created: Boolean) = File(aged, path).apply {
+        parentFile.mkdirs(); writeText("x")
+        java.nio.file.Files.getFileAttributeView(toPath(), java.nio.file.attribute.BasicFileAttributeView::class.java).setTimes(longAgo, null, if (created) longAgo else null)
+    }
+    val old = made("old\\old.tmp", true); val unpacked = made("jdk\\unpacked.dll", false)
+    val fresh = File(aged, "fresh").apply { mkdirs() }
+    java.nio.file.Files.getFileAttributeView(old.parentFile.toPath(), java.nio.file.attribute.BasicFileAttributeView::class.java).setTimes(null, null, longAgo)
+    SafeCleaner.execute(SafeCleaner.plan(CleanupTarget("aged", "aged", CleanupAudience.General, listOf(aged), "", safeDelete = SafeDeleteRule(listOf(aged), olderThanDays = 7))))
+    println((if (!old.exists() && !old.parentFile.exists() && unpacked.exists() && fresh.exists()) "PASS" else "FAIL") +
+        ": old removed=${!old.exists()} its folder=${!old.parentFile.exists()} just unpacked kept=${unpacked.exists()} new empty folder kept=${fresh.exists()}")
     val target = CleanupTarget("test", "test", CleanupAudience.Developer, listOf(cache), "",
         safeDelete = SafeDeleteRule(listOf(cache, File(dir, "rootlink")), olderThanDays = 7))
     val plan = SafeCleaner.plan(target)

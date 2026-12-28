@@ -274,7 +274,7 @@ val windowsMsi by tasks.registering {
             "--type", "msi", "--name", "FilesKmp", "--app-version", project.version.toString(),
             "--app-image", staged.absolutePath, "--dest", out.absolutePath,
             "--resource-dir", resources.absolutePath,
-            "--win-menu", "--win-shortcut", "--win-shortcut-prompt", "--win-dir-chooser", "--win-per-user-install",
+            "--win-menu", "--win-menu-group", "FilesKmp", "--win-shortcut", "--win-shortcut-prompt", "--win-dir-chooser", "--win-per-user-install",
             "--win-upgrade-uuid", if (windowsArch == "arm64") "a816d2b1-9605-43ab-b441-70ae0e83e548" else "1ab430d5-5393-48a5-9bbb-5f98bf171a14",
             // Installed-apps entry: icon, publisher, support links.
             "--icon", file("packaging/icon.ico").copyTo(File(work, "icon.ico")).absolutePath,
