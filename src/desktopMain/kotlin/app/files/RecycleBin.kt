@@ -105,6 +105,18 @@ object RecycleBin {
         return failed
     }
 
+    /** Everything in the bin by where it came from (lower case). */
+    fun byOriginalPath(): Map<String, List<RecycledEntry>> { list(); return entries.values.groupBy { it.originalPath.lowercase() } }
+
+    /** Puts one item back at exactly [target]; fails rather than replace what is there. */
+    fun restoreTo(e: RecycledEntry, target: java.nio.file.Path) {
+        if (java.nio.file.Files.exists(target, java.nio.file.LinkOption.NOFOLLOW_LINKS)) throw java.io.IOException(tr("something else has that name now", "原本的位置已有同名項目"))
+        target.parent?.let { java.nio.file.Files.createDirectories(it) }
+        java.nio.file.Files.move(File(e.dataPath).toPath(), target)
+        File(e.infoPath).delete()
+        entries = entries - e.dataPath
+    }
+
     private fun freeName(f: File): File {
         if (!f.exists()) return f
         val stem = if (f.isDirectory) f.name else f.nameWithoutExtension

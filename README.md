@@ -112,12 +112,12 @@ FilesKmp 是以 Kotlin 與 Compose Multiplatform 製作的 Windows 檔案管理�
 # 建置含 runtime 的應用程式：build/FilesKmp/FilesKmp.exe
 .\gradlew.bat windowsApp
 # 建置 MSI：build/installers/
-.\gradlew.bat windowsMsi -PappVersion=1.5.1
+.\gradlew.bat windowsMsi -PappVersion=1.6.0
 # 指定封裝工具位置（請換成實際路徑）
 .\gradlew.bat windowsMsi "-PjdkHome=C:\Java\jdk-25" "-PwixHome=C:\Tools\wix314"
 ```
 
-版本以 `build.gradle.kts` 的 `appVersion` 為準，預設 `1.5.1`。`package.json` 僅供建置整合使用，其版本不是應用程式版本來源。
+版本以 `build.gradle.kts` 的 `appVersion` 為準，預設 `1.6.0`。`package.json` 僅供建置整合使用，其版本不是應用程式版本來源。
 
 ## 設定與回報問題
 

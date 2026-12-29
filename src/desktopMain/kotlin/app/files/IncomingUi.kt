@@ -85,11 +85,11 @@ fun AppState.pasteHere(into: TabState? = null) {
 }
 
 /** Puts [what] into [folder]: files are copied or moved, a picture becomes a PNG, a link a .url file; text asks for its format. */
-fun AppState.receive(what: Incoming, folder: String, places: List<PastePlace> = pastePlaces(), move: Boolean? = null) {
+fun AppState.receive(what: Incoming, folder: String, places: List<PastePlace> = pastePlaces(), move: Boolean? = null, replace: Boolean = false) {
     when (what) {
         is Incoming.FileList -> {
             val mv = (move ?: what.cut) && what.cleanup == null
-            if (dropFiles(what.paths, folder, mv, what.cleanup) && what.cut && mv) {
+            if (dropFiles(what.paths, folder, mv, what.cleanup, replace) && what.cut && mv) {
                 clipboard = null; clipKind = ClipKind.None
                 if (WinClipboard.active) scope.launch(Dispatchers.IO) { Win32.clearClipboard() }
             }
@@ -123,6 +123,7 @@ fun AppState.saveNew(folder: String, base: String, ext: String, write: (File) ->
             }
         }
         r.onSuccess { path ->
+            undo.push(UndoEntry(tr("New ", "新增 ") + File(path).name, listOf(UndoStep.Created(path))))
             allPanes().filter { it.location.equals(folder, true) }.forEach { t -> load(t, keepSelection = true); t.selection = setOf(path); t.loadJob?.invokeOnCompletion { scope.launch { if (t.raw.any { it.path == path }) t.selection = setOf(path) } } }
             toast = tr("Saved ", "已儲存 ") + File(path).name
         }.onFailure { toast = tr("Couldn't save: ", "無法儲存：") + (it.message ?: it.javaClass.simpleName) }

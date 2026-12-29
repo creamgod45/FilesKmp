@@ -4,6 +4,22 @@
 
 Released entries are based on local Git tags and commit history. Dates are the corresponding commit dates. Unreleased changes are not necessarily available for download. The default build version is `appVersion` in `build.gradle.kts`.
 
+## [1.6.0] — 2026-12-29
+
+### Added
+
+- `Ctrl+Z` takes back file operations: copy, move, rename, delete to the Recycle Bin, new items, zip and extract, up to 50 steps; also in the right-click menu of empty space. Undoing never overwrites something newer.
+- Hold `Alt` while dragging to copy and give the new file another name if its name is taken.
+- What's new covers every version since 1.3.0, and earlier versions can be expanded.
+
+### Changed
+
+- Files dropped in FilesKmp now replace those with the same name, and folders are merged, instead of being saved as "- Copy". The old file is only replaced once the new one is complete, and goes to the Recycle Bin. The drag label says how many files will be replaced. Moving within a drive and copying to another is unchanged.
+
+### Fixed
+
+- After a `Ctrl` shortcut, the next drag no longer copies as if `Ctrl` were still held.
+
 ## [1.5.1] — 2026-12-28
 
 ### Fixed

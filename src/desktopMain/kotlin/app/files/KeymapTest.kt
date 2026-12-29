@@ -43,7 +43,7 @@ fun keymapTest(dir: File) {
         "Ctrl+Shift+1" to "LayoutDetails", "Ctrl+Shift+2" to "LayoutList", "Ctrl+Shift+3" to "LayoutCards", "Ctrl+Shift+4" to "LayoutGrid",
         "Ctrl+Alt+I" to "ToggleInfoPane", "Ctrl+H" to "ToggleShowHiddenItems", "Ctrl+B" to "ToggleSidebar", "Ctrl+-" to "LayoutDecreaseSize",
         "Ctrl+=" to "LayoutIncreaseSize", "Ctrl+1" to "GoToTab1", "Ctrl+9" to "GoToTab9", "Space" to "QuickLook", "F1" to "ShowShortcuts",
-        "Ctrl+/" to "ShowShortcuts", "Ctrl+Z" to "RestoreItems", "Ctrl+Shift+S" to "SplitPaneVertically",
+        "Ctrl+/" to "ShowShortcuts", "Ctrl+Z" to "Undo", "Ctrl+Shift+S" to "SplitPaneVertically",
     ).forEach { (k, id) -> val got = Keymap.actionsFor(k, builtIn).map { it.id }; check("$k → $id", got == listOf(id), got) }
 
     // --- Customizing

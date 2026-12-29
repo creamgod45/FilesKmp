@@ -37,7 +37,7 @@ fun playScript(script: File, folder: File) = runBlocking {
         val scene = ImageComposeScene((M.WINDOW_W * scale).toInt(), (M.WINDOW_H * scale).toInt(), Density(scale)) { Root(s, false, accent) }
         val begin = System.nanoTime()
         val home = System.getProperty("user.home")
-        var at = Offset(640f, 420f); var pressed = false
+        var at = Offset(640f, 420f); var pressed = false; var alt = false
         val frames = File(script.absoluteFile.parentFile, "frames-" + script.nameWithoutExtension)
         var recording = false; var n = 0
 
@@ -60,7 +60,8 @@ fun playScript(script: File, folder: File) = runBlocking {
         }
         suspend fun wait(ms: Int) { repeat((ms * fps / 1000).coerceAtLeast(1)) { frame() } }
         fun send(type: PointerEventType, button: PointerButton? = null) = scene.sendPointerEvent(type, at * scale,
-            buttons = PointerButtons(isPrimaryPressed = pressed && button != PointerButton.Secondary, isSecondaryPressed = pressed && button == PointerButton.Secondary), button = button)
+            buttons = PointerButtons(isPrimaryPressed = pressed && button != PointerButton.Secondary, isSecondaryPressed = pressed && button == PointerButton.Secondary), button = button,
+            keyboardModifiers = androidx.compose.ui.input.pointer.PointerKeyboardModifiers(isAltPressed = alt))
         suspend fun move(x: Float, y: Float, ms: Int = 450) {
             val from = at; val steps = (ms * fps / 1000).coerceAtLeast(1)
             for (k in 1..steps) { val u = k / steps.toFloat(); val e = u * u * (3 - 2 * u); at = from + (Offset(x, y) - from) * e; send(PointerEventType.Move); frame() }
@@ -79,7 +80,8 @@ fun playScript(script: File, folder: File) = runBlocking {
                 "click" -> { if (num.size >= 2) move(num[0], num[1]); press(PointerButton.Primary) }
                 "double" -> { if (num.size >= 2) move(num[0], num[1]); press(PointerButton.Primary); press(PointerButton.Primary) }
                 "rclick" -> { if (num.size >= 2) move(num[0], num[1]); press(PointerButton.Secondary) }
-                "drag" -> { move(num[0], num[1]); pressed = true; send(PointerEventType.Press, PointerButton.Primary); frame(); move(num[2], num[3], num.getOrNull(4)?.toInt() ?: 900); wait(200); pressed = false; send(PointerEventType.Release, PointerButton.Primary); frame() }
+                "drag" -> { move(num[0], num[1]); pressed = true; send(PointerEventType.Press, PointerButton.Primary); frame(); move(num[2], num[3], num.getOrNull(4)?.toInt() ?: 900); wait(400)
+                    rest.split(' ').getOrNull(5)?.let { File(it).writeBytes(scene.render(System.nanoTime() - begin).encodeToData(EncodedImageFormat.PNG)!!.bytes) }; pressed = false; send(PointerEventType.Release, PointerButton.Primary); frame() }
                 "type" -> for (c in rest) {
                     // A real AWT "typed" event: what text boxes read.
                     val src = javax.swing.JPanel()
@@ -90,6 +92,10 @@ fun playScript(script: File, folder: File) = runBlocking {
                     val parts = rest.split('+'); val key = when (parts.last()) { "Enter" -> Key.Enter; "Escape" -> Key.Escape; "Down" -> Key.DirectionDown; "Z" -> Key.Z; "A" -> Key.A; "Space" -> Key.Spacebar; "H" -> Key.H; else -> error("key $rest") }
                     for (type in listOf(KeyEventType.KeyDown, KeyEventType.KeyUp)) { val e = KeyEvent(key, type, isCtrlPressed = "Ctrl" in parts, isShiftPressed = "Shift" in parts); if (!handleKey(s, e)) scene.sendKeyEvent(e); frame() }
                 }
+                "alt" -> alt = rest == "on"
+                "updates" -> s.openUpdates()
+                "scroll" -> { scene.sendPointerEvent(PointerEventType.Scroll, at * scale, scrollDelta = Offset(0f, num[0])); wait(400) }
+                "files" -> println("files: " + folder.walkTopDown().filter { it.isFile }.map { it.relativeTo(folder).path + "=" + it.readText().trim() }.sorted().joinToString("  ") + "  | " + s.toast)
                 "wait" -> wait(num[0].toInt())
                 "layout" -> s.layout = LayoutMode.entries.first { it.name.equals(rest, true) }
                 "select" -> s.tab.selection = rest.split('|').map { File(s.tab.location, it).path }.toSet()

@@ -43,6 +43,7 @@ object Win32 {
     fun keyDown(vk: Int): Boolean = runCatching { ((getAsyncKeyState!!.invokeWithArguments(vk) as Short).toInt() and 0x8000) != 0 }.getOrDefault(false)
     const val VK_SHIFT = 0x10
     const val VK_CONTROL = 0x11
+    const val VK_MENU = 0x12 // Alt
 
     /** Changes whenever anything is put on the clipboard; reading it doesn't open the clipboard. */
     fun clipboardSequence(): Int = runCatching { clipboardSequence!!.invokeWithArguments() as Int }.getOrDefault(0)
@@ -262,8 +263,8 @@ function Remove-One(§p){ try { §a=[IO.File]::GetAttributes(§p) } catch { retu
   else { try{ if(§a -band 1){ [IO.File]::SetAttributes(§p,[IO.FileAttributes]::Normal) }; [IO.File]::Delete(§p) }catch{ §script:bad++ } } }
 """
 
-    /** Copies (and for a move, then deletes) each pair; links are skipped, existing files are never overwritten. */
-    fun copyScript(items: List<Pair<String, String>>, move: Boolean): String = buildString {
+    /** Copies (and for a move, then deletes) each pair; links are skipped. An existing file is only replaced with [replace], once its successor is complete beside it. */
+    fun copyScript(items: List<Pair<String, String>>, move: Boolean, replace: Boolean = false): String = buildString {
         append("\$ErrorActionPreference='Continue';\$script:bad=0\n")
         append("""
 function Copy-One(§s,§d){ §ok=§true
@@ -273,13 +274,15 @@ function Copy-One(§s,§d){ §ok=§true
       foreach(§c in [IO.Directory]::GetFileSystemEntries(§s)){ if(-not (Copy-One §c ([IO.Path]::Combine(§d,[IO.Path]::GetFileName(§c))))){ §ok=§false } }
       if(§ok -and §move){ [IO.Directory]::Delete(§s,§false) }
     } else {
-      if([IO.File]::Exists(§d)){ if((New-Object IO.FileInfo §d).Length -ne (New-Object IO.FileInfo §s).Length){ §script:bad++; return §false } }
+      if([IO.File]::Exists(§d) -and §replace){ §t=§d+'.fk-new.tmp'; [IO.File]::Copy(§s,§t,§true)
+        try{ if([IO.File]::GetAttributes(§d) -band 1){ [IO.File]::SetAttributes(§d,[IO.FileAttributes]::Normal) }; [IO.File]::Delete(§d); [IO.File]::Move(§t,§d) }catch{ if([IO.File]::Exists(§d)){ [IO.File]::Delete(§t) }; throw } }
+      elseif([IO.File]::Exists(§d)){ if((New-Object IO.FileInfo §d).Length -ne (New-Object IO.FileInfo §s).Length){ §script:bad++; return §false } }
       else { [IO.File]::Copy(§s,§d,§false) }
       if(§move){ if(§a -band 1){ [IO.File]::SetAttributes(§s,[IO.FileAttributes]::Normal) }; [IO.File]::Delete(§s) }
     } } catch { §script:bad++; §ok=§false }
   return §ok }
 """.replace('§', '$'))
-        append("\$move=\$${if (move) "true" else "false"}\n")
+        append("\$move=\$${if (move) "true" else "false"};\$replace=\$${if (replace) "true" else "false"}\n")
         items.forEach { (s, d) -> append("[void](Copy-One ${quote(long(s))} ${quote(long(d))})\n") }
         append("if(\$script:bad){exit 2}\n")
     }

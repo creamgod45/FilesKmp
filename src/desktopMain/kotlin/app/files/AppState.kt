@@ -280,6 +280,9 @@ class AppState(val scope: CoroutineScope) {
     var textFocus by mutableStateOf(false)
     /** Menus and drop-downs that are open: keys belong to them, not to the list or dialog underneath. */
     var popups = 0
+    /** File operations Ctrl+Z can take back (Undo.kt). */
+    val undo = UndoHistory()
+    internal var undoing = false
     var gridStep by mutableStateOf(Prefs.int("gridStep", M.GRID_DEFAULT_STEP).coerceIn(0, M.GRID_ITEM_WIDTH.size - 1))
     var detailsSize by mutableStateOf(Prefs.int("detailsSize", M.DETAILS_DEFAULT_SIZE).coerceIn(0, 4))
     /** Files on Windows' clipboard (kept in step by [watchClipboard]), and what kind of thing is there. */
@@ -316,6 +319,7 @@ class AppState(val scope: CoroutineScope) {
         CopyEngine.onJobFinished = { job ->
             scope.launch(Dispatchers.Main) {
                 if (job.kind == OpKind.Move) job.results.forEach { (src, dst) -> tagStore.movePath(src, dst) }
+                undo.push(UndoEntry(job.shortTitle, job.undoSteps()))
                 allPanes().filter { !it.isVirtual && (it.location == job.destDir || job.sources.any { s -> Fs.parent(s) == it.location }) }
                     .forEach { load(it, keepSelection = true) }
                 if (job.state == JobState.Partial) {
@@ -1004,6 +1008,7 @@ class AppState(val scope: CoroutineScope) {
         if (done.isNotEmpty()) {
             done.forEach { (a, b) -> tagStore.movePath(a, b); MetaStore.movePath(a, b) }
             lastRename = done
+            undo.push(UndoEntry(S.renamedN(done.size), listOf(UndoStep.Renamed(done))))
             val t = tab
             load(t, keepSelection = false)
             t.selection = done.map { it.second }.toSet()
@@ -1019,7 +1024,7 @@ class AppState(val scope: CoroutineScope) {
         }
         val (done, err) = withContext(Dispatchers.IO) { RenameEngine.perform(back) }
         done.forEach { (a, b) -> tagStore.movePath(a, b); MetaStore.movePath(a, b) }
-        if (err == null) lastRename = emptyList()
+        if (err == null) { undo.forget(UndoStep.Renamed(lastRename)); lastRename = emptyList() }
         load(tab, keepSelection = true)
         return err
     }
@@ -1365,10 +1370,10 @@ class AppState(val scope: CoroutineScope) {
     }
 
     /** Copies or moves into [folder]; false when there was nothing to do. [cleanup] runs when the files are in place. */
-    fun dropFiles(paths: List<String>, folder: String, move: Boolean, cleanup: (() -> Unit)? = null): Boolean {
+    fun dropFiles(paths: List<String>, folder: String, move: Boolean, cleanup: (() -> Unit)? = null, replace: Boolean = false): Boolean {
         val valid = paths.filter { !isNetworkPlace(it) && !it.equals(folder, true) && !folder.startsWith(it.trimEnd('\\') + "\\", true) && !(move && Fs.parent(it).equals(folder.trimEnd('\\'), true)) }
         if (valid.isEmpty()) return false
-        CopyEngine.submit(if (move) OpKind.Move else OpKind.Copy, valid, folder, cleanup = cleanup)
+        CopyEngine.submit(if (move) OpKind.Move else OpKind.Copy, valid, folder, cleanup = cleanup, replace = replace)
         statusCenterOpen = true
         return true
     }
@@ -1434,6 +1439,7 @@ class AppState(val scope: CoroutineScope) {
     }
 
     private fun afterCreate(created: String) {
+        undo.push(UndoEntry(tr("New ", "新增 ") + File(created).name, listOf(UndoStep.Created(created))))
         val t = tab
         scope.launch {
             val list = withContext(Dispatchers.IO) { Fs.list(t.location) }
@@ -1456,6 +1462,7 @@ class AppState(val scope: CoroutineScope) {
         val result = Fs.rename(path, newName.trim())
         if (result == null) toast = (if (S.zh) "無法重新命名為「$newName」" else "Couldn't rename to \"$newName\"") else {
             tagStore.movePath(path, result)
+            undo.push(UndoEntry(tr("Rename ", "重新命名 ") + File(path).name, listOf(UndoStep.Moved(path, result))))
             load(t)
             t.selection = setOf(result)
         }
@@ -1485,15 +1492,19 @@ class AppState(val scope: CoroutineScope) {
         // Permanent: always the inside-out delete (SafeDelete), which also clears read-only and handles long paths.
         if (permanent) { safeDelete(paths, toRecycleBin = false); return }
         runTask(if (S.zh) "正在移到資源回收筒" else "Moving to the Recycle Bin", openNow = false) { task ->
+            val gone = ArrayList<UndoStep.Recycled>()
             val failed = withContext(Dispatchers.IO) {
                 task.canCancel = true
                 paths.filterIndexed { i, p ->
                     if (task.cancelled) return@filterIndexed false
                     task.detail = Fs.displayName(p)
                     if (paths.size > 1) task.fraction = i.toFloat() / paths.size
-                    !Fs.recycle(listOf(p)) && File(p).exists()
+                    val step = UndoStep.Recycled(p, System.currentTimeMillis(), File(p).lastModified())
+                    val ok = Fs.recycle(listOf(p)); if (ok) gone += step
+                    !ok && File(p).exists()
                 }
             }
+            undo.push(UndoEntry(deleteLabel(gone.map { it.path }), gone))
             tagStore.clear(paths.filter { !File(it).exists() })
             refreshRecentIfShown(paths)
             load(t)
@@ -1502,6 +1513,8 @@ class AppState(val scope: CoroutineScope) {
             if (failed.isNotEmpty()) deleteReport = DeleteReport(0, failed, emptyList())
         }
     }
+
+    private fun deleteLabel(paths: List<String>) = if (paths.size == 1) tr("Delete ", "刪除 ") + File(paths[0]).name else tr("Delete ${paths.size} items", "刪除 ${paths.size} 個項目")
 
     /** Shown when a delete didn't fully work (DeleteUi.kt). */
     var deleteReport by mutableStateOf<DeleteReport?>(null)
@@ -1516,7 +1529,7 @@ class AppState(val scope: CoroutineScope) {
         if (left.isEmpty()) return
         runTask(tr("Continuing as administrator", "以系統管理員身分繼續"), openNow = true) { task ->
             task.detail = tr("Waiting for Windows' approval…", "等待 Windows 授權…")
-            val r = withContext(Dispatchers.IO) { Elevated.run(Elevated.copyScript(left.map { it.src to it.dst }, job.kind == OpKind.Move)) }
+            val r = withContext(Dispatchers.IO) { Elevated.run(Elevated.copyScript(left.map { it.src to it.dst }, job.kind == OpKind.Move, job.replace)) }
             if (r == Elevated.Outcome.Declined) { toast = tr("Administrator approval was declined", "未取得系統管理員同意"); return@runTask }
             if (r == Elevated.Outcome.Done) { CopyEngine.jobs.remove(job); job.cleanup?.invoke(); toast = tr("The remaining items are done", "其餘項目已完成") }
             else toast = tr("Some items still couldn't be processed", "仍有項目無法處理")
@@ -1548,18 +1561,20 @@ class AppState(val scope: CoroutineScope) {
             task.canCancel = true
             task.detail = tr("Waiting for another delete to finish…", "等待前一個刪除完成…")
             deleteTurn.lock()
+            val at = System.currentTimeMillis(); val steps = ArrayList<UndoStep>()
             val r = try {
             deleteBusy = S.deleting(0)
             task.detail = if (S.zh) "正在計算項目…" else "Counting items…"
             val total = withContext(Dispatchers.IO) { SafeDelete.count(paths) }
             withContext(Dispatchers.IO) {
-                SafeDelete.deleteTree(paths, toRecycleBin, cancelled = { task.cancelled }) { n ->
+                SafeDelete.deleteTree(paths, toRecycleBin, cancelled = { task.cancelled }, removedItem = { p, isDir -> if (toRecycleBin) steps += if (isDir) UndoStep.RemovedDir(p) else UndoStep.Recycled(p, at) }) { n ->
                     task.fraction = if (total > 0) (n.toFloat() / total).coerceAtMost(1f) else null
                     task.detail = if (S.zh) "已處理 $n / $total 個項目" else "$n of $total items"
                     deleteBusy = S.deleting(n)
                 }
             }
             } finally { deleteBusy = null; deleteTurn.unlock() }
+            undo.push(UndoEntry(deleteLabel(paths), steps))
             tagStore.clear(paths.filter { !File(it).exists() })
             refreshRecentIfShown(paths)
             allPanes().filter { p -> !p.isVirtual && (p === t || paths.any { Fs.parent(it).equals(p.location, true) }) }.forEach { load(it, keepSelection = true) }
@@ -1596,6 +1611,7 @@ class AppState(val scope: CoroutineScope) {
         toast = if (S.zh) "正在壓縮…" else "Compressing…"
         scope.launch {
             val r = withContext(Dispatchers.IO) { runCatching { FsExtra.compress(sel, zip) } }
+            if (r.isSuccess) undo.push(UndoEntry(tr("New ", "新增 ") + zip.name, listOf(UndoStep.Created(zip.path))))
             toast = r.fold({ skipped -> (if (S.zh) "已建立 ${zip.name}" else "Created ${zip.name}") + if (skipped.isEmpty()) "" else tr(" · ${skipped.size} could not be read: ", "，有 ${skipped.size} 個讀不到：") + skipped.take(3).joinToString { File(it).name } }, { (if (S.zh) "壓縮失敗：" else "Compress failed: ") + it.message })
             load(t, keepSelection = true)
         }
@@ -1608,6 +1624,7 @@ class AppState(val scope: CoroutineScope) {
         toast = if (S.zh) "正在解壓縮…" else "Extracting…"
         scope.launch {
             val r = withContext(Dispatchers.IO) { runCatching { zips.map { FsExtra.extract(File(it)) } } }
+            r.onSuccess { out -> undo.push(UndoEntry(tr("Extract ", "解壓縮 ") + out.joinToString { it.name }, out.map { UndoStep.Created(it.path) })) }
             toast = r.fold({ if (S.zh) "已解壓縮到 ${it.joinToString { f -> f.name }}" else "Extracted to ${it.joinToString { f -> f.name }}" },
                 { (if (S.zh) "解壓縮失敗：" else "Extract failed: ") + it.message })
             load(t, keepSelection = true)

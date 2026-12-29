@@ -64,13 +64,13 @@ object SafeDelete {
         return n
     }
 
-    fun deleteTree(paths: List<String>, toRecycleBin: Boolean, cancelled: () -> Boolean = { false }, progress: (Int) -> Unit = {}): Result {
+    fun deleteTree(paths: List<String>, toRecycleBin: Boolean, cancelled: () -> Boolean = { false }, removedItem: (String, Boolean) -> Unit = { _, _ -> }, progress: (Int) -> Unit = {}): Result {
         lookups.set(0)
         var removed = 0
         val failures = ArrayList<Failure>()
         fun file(p: String) {
             val err = deleteFile(p, toRecycleBin)
-            if (err == null) { removed++; if (removed % 50 == 0) progress(removed) } else failures += Failure(p, err)
+            if (err == null) { removed++; removedItem(p, false); if (removed % 50 == 0) progress(removed) } else failures += Failure(p, err)
         }
         fun dir(root: String) {
             // Iterative post-order: children before their folder.
@@ -79,7 +79,7 @@ object SafeDelete {
                 val (d, expanded) = stack.removeLast()
                 if (expanded) {
                     val err = deleteDir(d)
-                    if (err == null) removed++ else failures += Failure(d, err)
+                    if (err == null) { removed++; removedItem(d, true) } else failures += Failure(d, err)
                     continue
                 }
                 stack.add(d to true)

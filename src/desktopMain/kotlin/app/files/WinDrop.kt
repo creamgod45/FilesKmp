@@ -66,7 +66,7 @@ class WinDrop(private val s: AppState, private val window: java.awt.Window) : Dr
     private fun answer(e: DropTargetDragEvent) {
         val d = begin(e)
         if (d == null) { e.rejectDrag(); return }
-        DragKeys.ctrl = Win32.keyDown(Win32.VK_CONTROL); DragKeys.shift = Win32.keyDown(Win32.VK_SHIFT)
+        DragKeys.ctrl = Win32.keyDown(Win32.VK_CONTROL); DragKeys.shift = Win32.keyDown(Win32.VK_SHIFT); DragKeys.alt = Win32.keyDown(Win32.VK_MENU)
         d.pos = position(e.location)
         springLoad(d.pos)
         val spot = s.dropSpot(d)
@@ -102,13 +102,14 @@ class WinDrop(private val s: AppState, private val window: java.awt.Window) : Dr
         val action = when { can and DnDConstants.ACTION_COPY != 0 -> DnDConstants.ACTION_COPY; can and DnDConstants.ACTION_LINK != 0 -> DnDConstants.ACTION_LINK; else -> 0 }
         if (d == null || spot == null || action == 0) { e.rejectDrop(); end(); return }
         val move = d.kind == ClipKind.Files && d.movesInto(spot.folder)
+        val replace = !d.renames
         e.acceptDrop(action)
         val what = runCatching { d.paths.takeIf { it.isNotEmpty() }?.let { Incoming.FileList(it) } ?: Transfers.read(e.transferable, dragged = true) }
             .onFailure { ErrorLog.record(it, "drop") }.getOrNull()
         e.dropComplete(what != null)
         end()
         if (what == null) { s.toast = tr("This can't be saved as a file", "無法將此內容存成檔案"); return }
-        s.receive(what, spot.folder, move = move)
+        s.receive(what, spot.folder, move = move, replace = replace)
         window.toFront()
     }
 

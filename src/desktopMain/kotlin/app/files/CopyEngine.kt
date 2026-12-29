@@ -42,6 +42,18 @@ class CopyJob(val id: Int, val kind: OpKind, val sources: List<String>, val dest
     val results: MutableMap<String, String> = java.util.concurrent.ConcurrentHashMap()
     /** Exact targets for a retry (source to destination); otherwise each source goes into [destDir] under its own name. */
     @Volatile var targets: Map<String, String> = emptyMap()
+    /** Same name at the destination: true replaces it (folders are merged), false gives the new one another name. */
+    @Volatile var replace = false
+    /** How many files were replaced; the old ones went to the Recycle Bin where the drive has one. */
+    val replaced = AtomicLong(0)
+    /** What this job did, for Ctrl+Z (Undo.kt); by source, and by whether the source's place at the destination was free. */
+    internal val steps = LinkedHashMap<String, MutableList<UndoStep>>()
+    internal val fresh = HashMap<String, String>()
+    fun undoSteps(): List<UndoStep> = steps.flatMap { (root, list) ->
+        // A whole item that arrived in a free place is one step, however many files it holds.
+        val dst = fresh[root]?.takeIf { results[root] == it }
+        if (dst == null) list else listOf(if (kind == OpKind.Move) UndoStep.Moved(root, dst) else UndoStep.Created(dst))
+    }
     /** Runs once the job ended with nothing left to retry (removes a drop's temporary files). */
     @Volatile var cleanup: (() -> Unit)? = null
     var startedAt = 0L
@@ -57,6 +69,8 @@ class CopyJob(val id: Int, val kind: OpKind, val sources: List<String>, val dest
     var uiDoneFiles by mutableStateOf(0L)
     var uiTotalFiles by mutableStateOf(0L)
 
+    val shortTitle: String
+        get() = if (S.zh) "${if (kind == OpKind.Copy) "複製" else "移動"} ${sources.size} 個項目" else "${if (kind == OpKind.Copy) "copy" else "move"} ${sources.size} item${if (sources.size == 1) "" else "s"}"
     val title: String
         get() = if (S.zh) "${if (kind == OpKind.Copy) "複製" else "移動"} ${sources.size} 個項目到 ${Fs.displayName(destDir)}"
             else "${if (kind == OpKind.Copy) "Copying" else "Moving"} ${sources.size} item${if (sources.size == 1) "" else "s"} to ${Fs.displayName(destDir)}"
@@ -118,10 +132,11 @@ object CopyEngine {
         return root.trim('\\').substringBefore('\\').lowercase().ifEmpty { root }
     }
 
-    fun submit(kind: OpKind, sources: List<String>, destDir: String, targets: Map<String, String> = emptyMap(), cleanup: (() -> Unit)? = null): CopyJob {
+    fun submit(kind: OpKind, sources: List<String>, destDir: String, targets: Map<String, String> = emptyMap(), cleanup: (() -> Unit)? = null, replace: Boolean = false): CopyJob {
         val job = CopyJob(nextId++, kind, sources, destDir)
         job.targets = targets
         job.cleanup = cleanup
+        job.replace = replace
         jobs.add(0, job)
         schedule()
         return job
@@ -140,7 +155,7 @@ object CopyEngine {
         val left = job.failures.toList()
         if (left.isEmpty()) return null
         jobs.remove(job)
-        return submit(job.kind, left.map { it.src }, job.destDir, left.associate { it.src to it.dst }, job.cleanup)
+        return submit(job.kind, left.map { it.src }, job.destDir, left.associate { it.src to it.dst }, job.cleanup, job.replace)
     }
 
     fun clearFinished() {
@@ -211,6 +226,7 @@ object CopyEngine {
     private fun reasonOf(e: Throwable): String = when (e) {
         is AccessDeniedException -> tr("Access denied", "權限不足")
         is NoSuchFileException -> tr("Not found", "找不到此項目")
+        is FileAlreadyExistsException -> tr("A file with this name is in the way", "已有同名的檔案，無法建立資料夾")
         is FileSystemException -> e.reason?.trim() ?: e.message ?: e.javaClass.simpleName
         else -> e.message ?: e.javaClass.simpleName
     }
@@ -225,6 +241,7 @@ object CopyEngine {
         val plan = ArrayList<Planned>()
         val renames = ArrayList<Pair<Path, Path>>()
         val taken = HashSet<String>()
+        fun log(root: String, s: UndoStep) { job.steps.getOrPut(root) { ArrayList() } += s }
         fun fail(src: Path, dst: Path, e: Throwable) { job.failures += CopyFailure(src.toString(), dst.toString(), reasonOf(e), e is AccessDeniedException) }
 
         fun plan(src: Path, dst: Path) {
@@ -265,11 +282,15 @@ object CopyEngine {
                 if (fixed == null) {
                     if (job.kind == OpKind.Move && src == dst.toAbsolutePath()) continue
                     // Two sources can share a name (search results, tags): neither may overwrite the other.
-                    while (Files.exists(dst, LinkOption.NOFOLLOW_LINKS) || dst.toString().lowercase() in taken) dst = uniqueCopyName(dst, taken)
+                    // Replacing is only for something else that is in the way: never the item itself or a folder it sits in.
+                    val replaces = job.replace && Files.exists(dst, LinkOption.NOFOLLOW_LINKS) && dst.toString().lowercase() !in taken &&
+                        !src.startsWith(dst) && !Files.isSameFile(src, dst)
+                    if (!replaces) while (Files.exists(dst, LinkOption.NOFOLLOW_LINKS) || dst.toString().lowercase() in taken) dst = uniqueCopyName(dst, taken)
                 }
                 // A retry replaces only what this job left there (same size), never a different file made since.
-                else if (Files.isRegularFile(dst) && Files.isRegularFile(src) && Files.size(dst) != Files.size(src)) dst = uniqueCopyName(dst, taken)
+                else if (!job.replace && Files.isRegularFile(dst) && Files.isRegularFile(src) && Files.size(dst) != Files.size(src)) dst = uniqueCopyName(dst, taken)
                 taken += dst.toString().lowercase()
+                if (!Files.exists(dst, LinkOption.NOFOLLOW_LINKS)) job.fresh[src.toString()] = dst.toString()
                 // On a retry the folder is already there: its missing contents are copied into it.
                 if (job.kind == OpKind.Move && src.root == destRoot.toAbsolutePath().root && !Files.exists(dst)) { renames += src to dst; job.totalFiles.incrementAndGet() }
                 else plan(src, dst)
@@ -279,7 +300,7 @@ object CopyEngine {
         for ((src, dst) in renames) {
             if (job.cancelled.get()) return
             job.currentFile = src.fileName.toString()
-            try { withRetry { Files.move(src, dst) }; job.results[src.toString()] = dst.toString(); job.doneFiles.incrementAndGet() }
+            try { withRetry { Files.move(src, dst) }; job.results[src.toString()] = dst.toString(); log(src.toString(), UndoStep.Moved(src.toString(), dst.toString())); job.doneFiles.incrementAndGet() }
             catch (_: DirectoryNotEmptyException) {
                 // The folder lives on another volume mounted under this drive letter: copy it, then delete.
                 job.totalFiles.decrementAndGet()
@@ -295,14 +316,28 @@ object CopyEngine {
             // Under a folder that couldn't be created: that folder is the one failure to report and retry.
             if (item.dst.parent in failedDirs) { if (item.isDir) failedDirs.add(item.dst); continue }
             try {
-                if (item.isDir) Files.createDirectories(item.dst)
+                if (item.isDir) { if (!Files.exists(item.dst)) { Files.createDirectories(item.dst); log(item.root, UndoStep.MadeDir(item.dst.toString())) } else Files.createDirectories(item.dst) }
                 else {
                     job.currentFile = item.src.fileName.toString()
                     val before = job.doneBytes.get()
+                    if (job.replace) {
+                        val rename = job.kind == OpKind.Move && item.src.root == item.dst.toAbsolutePath().root
+                        val clash = Files.exists(item.dst, LinkOption.NOFOLLOW_LINKS)
+                        if (clash || rename) {
+                            try { withRetry { job.doneBytes.set(before); if (clash) replaceFile(job, item, rename) else Files.move(item.src, item.dst) } }
+                            catch (e: Exception) { job.doneBytes.set(before); throw e }
+                            if (job.cancelled.get()) return
+                            job.doneBytes.set(before + item.size)
+                            if (rename) log(item.root, UndoStep.Moved(item.src.toString(), item.dst.toString())) else copied += item
+                            job.doneFiles.incrementAndGet()
+                            continue
+                        }
+                    }
                     try { withRetry { job.doneBytes.set(before); copyFile(item.src, item.dst, item.size, job.doneBytes, job.cancelled) } }
                     catch (e: Exception) { job.doneBytes.set(before); throw e }
                     if (job.cancelled.get()) return
                     copied += item
+                    if (job.kind == OpKind.Copy) log(item.root, UndoStep.Created(item.dst.toString()))
                     job.doneFiles.incrementAndGet()
                 }
             } catch (e: Exception) {
@@ -320,13 +355,46 @@ object CopyEngine {
                     if (Files.size(item.dst) != Files.size(item.src)) throw IOException(tr("The file changed while it was being moved; the original was kept", "檔案在移動時有變動，已保留原始檔"))
                     runCatching { Files.getFileAttributeView(item.src, java.nio.file.attribute.DosFileAttributeView::class.java)?.let { v -> if (v.readAttributes().isReadOnly) v.setReadOnly(false) } }
                     withRetry { Files.delete(item.src) }
-                } catch (e: Exception) { fail(item.src, item.dst, e) }
+                    log(item.root, UndoStep.Moved(item.src.toString(), item.dst.toString()))
+                } catch (e: Exception) { fail(item.src, item.dst, e); log(item.root, UndoStep.Created(item.dst.toString())) }
             }
             // Folders go only once they are empty (deepest first): anything that wasn't copied stays where it was.
-            for (item in plan.asReversed()) if (item.isDir) try { Files.delete(item.src) } catch (_: Exception) {}
+            for (item in plan.asReversed()) if (item.isDir) try { Files.delete(item.src); log(item.root, UndoStep.RemovedDir(item.src.toString())) } catch (_: Exception) {}
         }
         val bad = job.failures.map { Paths.get(it.src) }
         for (item in plan) if (item.src.toString() == item.root && bad.none { it.startsWith(item.src) }) job.results[item.root] = item.dst.toString()
+    }
+
+    /**
+     * Puts [item] in the place of the file already there. The new file first arrives complete under a temporary name
+     * beside it; only then does the old one go to the Recycle Bin. Whatever fails, one of the two is always whole.
+     * With [rename] (a move on the same drive) nothing is copied.
+     */
+    private fun replaceFile(job: CopyJob, item: Planned, rename: Boolean) {
+        val (src, dst) = item.src to item.dst
+        if (Files.isDirectory(dst)) throw FileSystemException(dst.toString(), null, tr("A folder with this name is in the way", "已有同名的資料夾，未取代"))
+        if (Files.isSameFile(src, dst)) throw FileSystemException(dst.toString(), null, tr("Source and destination are the same file", "來源與目的地是同一個檔案"))
+        val tmp = dst.resolveSibling(".fk-${java.util.UUID.randomUUID().toString().take(8)}.tmp")
+        try {
+            if (rename) Files.move(src, tmp) else {
+                copyFile(src, tmp, item.size, job.doneBytes, job.cancelled)
+                if (job.cancelled.get()) { Files.deleteIfExists(tmp); return }
+                if (Files.size(tmp) != Files.size(src)) throw IOException(tr("The file changed while it was being copied", "檔案在複製時有變動"))
+            }
+            // The very same file again: nothing worth keeping in the Recycle Bin.
+            val same = job.kind == OpKind.Copy && Files.size(tmp) == Files.size(dst) && Files.getLastModifiedTime(tmp) == Files.getLastModifiedTime(dst)
+            if (!same) {
+                val at = System.currentTimeMillis(); val made = dst.toFile().lastModified()
+                if (Fs.recycle(listOf(dst.toString()))) job.steps.getOrPut(item.root) { ArrayList() } += UndoStep.Recycled(dst.toString(), at, made)
+            }
+            if (Files.exists(dst)) runCatching { Files.getFileAttributeView(dst, java.nio.file.attribute.DosFileAttributeView::class.java)?.let { v -> if (v.readAttributes().isReadOnly) v.setReadOnly(false) } }
+            Files.move(tmp, dst, StandardCopyOption.REPLACE_EXISTING)
+            job.replaced.incrementAndGet()
+            if (!same && job.kind == OpKind.Copy) job.steps.getOrPut(item.root) { ArrayList() } += UndoStep.Created(dst.toString())
+        } catch (e: Exception) {
+            if (Files.exists(tmp)) { if (rename) Files.move(tmp, src) else runCatching { Files.deleteIfExists(tmp) } }
+            throw e
+        }
     }
 
     /** A scanner or indexer may hold a file for a moment: a few short retries. A missing permission is not retried. */

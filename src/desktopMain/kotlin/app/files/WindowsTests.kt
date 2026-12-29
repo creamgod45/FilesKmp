@@ -45,6 +45,59 @@ internal fun windowsTest(base: File): Boolean {
         file("target/keep.txt"); file("jl/x.txt")
         sh("cmd", "/c", "mklink", "/J", File(root, "jl/link").path, File(root, "target").path)
         run(OpKind.Move, listOf(File(root, "jl")), dir("out4"))
+        // --- Same names: a drag replaces, Alt (and paste) gives a new name
+        fun runR(kind: OpKind, sources: List<File>, to: File) = CopyEngine.submit(kind, sources.map { it.path }, to.path, replace = true).also { j ->
+            val end = System.nanoTime() + 20_000_000_000; while ((j.state == JobState.Queued || j.state == JobState.Running) && System.nanoTime() < end) Thread.sleep(20) }
+        fun noTmp(d: String) = File(root, d).walkTopDown().none { it.name.startsWith(".fk-") }
+        val rs = file("rs/a.txt", "new"); val rd = file("rd/a.txt", "old text")
+        val r1 = runR(OpKind.Copy, listOf(rs), dir("rd"))
+        check("copy replaces a same-named file", rd.readText() == "new" && rs.exists() && File(root, "rd").list()!!.size == 1 && r1.replaced.get() == 1L, "${r1.state} ${File(root, "rd").list()?.toList()} ${r1.failures.map { it.reason }}")
+        rd.writeText("old again"); val r2 = runR(OpKind.Move, listOf(rs), dir("rd"))
+        check("move replaces a same-named file", rd.readText() == "new" && !rs.exists() && File(root, "rd").list()!!.size == 1, "${r2.state} ${r2.failures.map { it.reason }}")
+        file("ms/f/x.txt", "x2"); file("ms/f/sub/n.txt", "n"); file("md/f/x.txt", "x1"); file("md/f/keep.txt", "k")
+        val r3 = runR(OpKind.Move, listOf(File(root, "ms/f")), dir("md"))
+        check("folders are merged, others kept", File(root, "md/f/x.txt").readText() == "x2" && File(root, "md/f/keep.txt").readText() == "k" && File(root, "md/f/sub/n.txt").isFile && !File(root, "ms/f").exists() && noTmp("md"), "${r3.state} ${r3.failures.map { it.reason }}")
+        val same = file("sd/s.txt", "s"); runR(OpKind.Copy, listOf(same), dir("sd"))
+        check("a copy into its own folder gets a new name", File(root, "sd").list()!!.size == 2 && same.readText() == "s", File(root, "sd").list()?.toList())
+        val t1 = file("tw1/t.txt", "one"); val t2 = file("tw2/t.txt", "two"); file("td/t.txt", "zero"); runR(OpKind.Copy, listOf(t1, t2), dir("td"))
+        check("two dragged files with one name are both kept", File(root, "td").listFiles()!!.map { it.readText() }.toSet() == setOf("one", "two"), File(root, "td").list()?.toList())
+        val fo = file("fo/z", "file"); file("fd/z/in.txt", "in"); val r4 = runR(OpKind.Move, listOf(fo), dir("fd"))
+        check("a file never replaces a folder", r4.state == JobState.Partial && fo.exists() && File(root, "fd/z/in.txt").isFile && noTmp("fd"), r4.state)
+        file("ne/p/p/in.txt", "deep"); file("ne/p/own.txt", "own"); runR(OpKind.Move, listOf(File(root, "ne/p/p")), dir("ne"))
+        check("a folder never replaces the one it is in", File(root, "ne/p/own.txt").isFile && File(root, "ne").walkTopDown().any { it.name == "in.txt" }, File(root, "ne").walkTopDown().map { it.name }.toList())
+        val lk = file("ls/l.txt", "new"); val ld = file("ld/l.txt", "locked")
+        val hold = java.nio.channels.FileChannel.open(ld.toPath(), setOf(java.nio.file.StandardOpenOption.READ, com.sun.nio.file.ExtendedOpenOption.NOSHARE_DELETE, com.sun.nio.file.ExtendedOpenOption.NOSHARE_WRITE))
+        val r5 = hold.use { runR(OpKind.Move, listOf(lk), dir("ld")) }
+        check("a file in use stays, and so does the new one", r5.state == JobState.Partial && ld.readText() == "locked" && lk.readText() == "new" && noTmp("ld"), "${r5.state} ${File(root, "ld").list()?.toList()}")
+        ld.setReadOnly(); val r6 = runR(OpKind.Move, listOf(lk), dir("ld"))
+        check("a read-only file is replaced", ld.readText() == "new" && !lk.exists(), "${r6.state} ${r6.failures.map { it.reason }}")
+        rd.writeText("keep me"); val al = file("rs/a.txt", "alt"); run(OpKind.Copy, listOf(al), dir("rd"))
+        check("the update page covers this version", releases.any { it.version == AppInfo.version }, "${AppInfo.version}: ${releases.map { it.version }}")
+        // --- Ctrl+Z
+        fun undo(j: CopyJob) = Undo.run(j.undoSteps())
+        fun tree(d: String) = File(root, d).walkTopDown().filter { it != File(root, d) }.map { it.relativeTo(File(root, d)).path + if (it.isFile) "=" + it.readText() else "" }.sorted().toList()
+        file("u1/a.txt", "new"); file("u2/a.txt", "old"); val b1 = tree("u1"); val b2 = tree("u2")
+        val u1 = undo(runR(OpKind.Move, listOf(File(root, "u1/a.txt")), dir("u2")))
+        check("undo a replacing move: both files are back", tree("u1") == b1 && tree("u2") == b2 && u1.failed.isEmpty(), "${tree("u1")} ${tree("u2")} ${u1.failed}")
+        val u2 = undo(runR(OpKind.Copy, listOf(File(root, "u1/a.txt")), dir("u2")))
+        check("undo a replacing copy", tree("u1") == b1 && tree("u2") == b2 && u2.failed.isEmpty(), "${tree("u2")} ${u2.failed}")
+        file("v1/f/x.txt", "x2"); file("v1/f/s/n.txt", "n"); file("v2/f/x.txt", "x1"); file("v2/f/k.txt", "k"); val c1b = tree("v1"); val c2b = tree("v2")
+        for (k in OpKind.entries) { val u = undo(runR(k, listOf(File(root, "v1/f")), dir("v2")))
+            check("undo a folder merge ($k)", tree("v1") == c1b && tree("v2") == c2b && u.failed.isEmpty(), "${tree("v1")} ${tree("v2")} ${u.failed}") }
+        for (k in OpKind.entries) { val j = run(k, listOf(File(root, "v1/f")), dir("v3")); val n = j.undoSteps().size; val u = undo(j)
+            check("undo a whole folder in one step ($k)", n == 1 && tree("v1") == c1b && tree("v3").isEmpty() && u.failed.isEmpty(), "$n ${tree("v3")} ${u.failed}") }
+        val jt = run(OpKind.Move, listOf(File(root, "u1/a.txt")), dir("u3")); file("u1/a.txt", "newer"); val ut = undo(jt)
+        check("undo never replaces something newer", ut.failed.size == 1 && File(root, "u1/a.txt").readText() == "newer" && File(root, "u3/a.txt").readText() == "new", "${ut.failed}")
+        // The same name in the bin twice within moments: the right one comes back.
+        val tw = file("w3/t.txt", "first"); Fs.recycle(listOf(tw.path)); Thread.sleep(150)
+        file("w3/t.txt", "second"); val t2s = UndoStep.Recycled(tw.path, System.currentTimeMillis(), tw.lastModified()); Fs.recycle(listOf(tw.path)); Undo.run(listOf(t2s))
+        check("undo picks the right one of two", tw.readText() == "second")
+        val at = System.currentTimeMillis(); val dl = file("w/d.txt", "deleted"); Fs.recycle(listOf(dl.path)); file("w2/z.txt")
+        val ud = Undo.run(listOf(UndoStep.Recycled(dl.path, at), UndoStep.Moved(File(root, "w/z.txt").path, File(root, "w2/z.txt").path)))
+        check("undo a delete", dl.readText() == "deleted" && File(root, "w/z.txt").isFile && ud.failed.isEmpty(), ud.failed)
+        val h = UndoHistory(); repeat(60) { h.push(UndoEntry("$it", listOf(UndoStep.MadeDir("x")))) }; var hn = 0; while (h.pop() != null) hn++
+        check("undo history is bounded", hn == 50 && h.next == null, hn)
+        check("without replacing, the copy gets a new name", rd.readText() == "keep me" && File(root, "rd").list()!!.size == 2, File(root, "rd").list()?.toList())
         check("a move doesn't empty a junction's target", File(root, "target/keep.txt").isFile)
         val zipBad = FsExtra.compress(listOf(File(root, "src").path), File(root, "t.zip"))
         val names = java.util.zip.ZipFile(File(root, "t.zip")).use { z -> z.entries().asSequence().map { it.name }.toList() }
@@ -90,6 +143,8 @@ internal fun windowsTest(base: File): Boolean {
         }
         val dst = File(dir("adm-out"), q.name)
         check("copy script: odd names, exit 0", ps(Elevated.copyScript(listOf(q.path to dst.path), false)) == 0 && File(dst, "f.txt").readText() == "data")
+        val es = file("es/e.txt", "AAAA"); val ed = file("ed/e.txt", "BBBB")
+        check("copy script replaces only when asked", ps(Elevated.copyScript(listOf(es.path to ed.path), true, true)) == 0 && ed.readText() == "AAAA" && !es.exists() && File(root, "ed").list()!!.size == 1, ed.readText())
         check("a changed script is refused", ps("exit 0", "00") == 3)
         check("delete script", ps(Elevated.deleteScript(listOf(dst.path))) == 0 && !dst.exists() && q.exists())
         check("copy script reports what failed", ps(Elevated.copyScript(listOf(File(root, "none").path to File(root, "none2").path), false)) == 2)

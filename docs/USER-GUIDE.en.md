@@ -2,7 +2,7 @@
 
 [繁體中文](USER-GUIDE.zh-TW.md) | English · [README](../README.en.md) · [Changelog](../CHANGELOG.en.md)
 
-This guide describes the current source (default build version `1.5.1`). Older published versions may lack some features. Images are existing repository screenshots for identifying controls; appearance varies by version and settings.
+This guide describes the current source (default build version `1.6.0`). Older published versions may lack some features. Images are existing repository screenshots for identifying controls; appearance varies by version and settings.
 
 ## 1. Install and start
 
@@ -42,10 +42,14 @@ Home provides widgets such as quick access, drives, and tags. Choose visible wid
    - Pasting goes to the pane or tab under the pointer. With the pointer elsewhere and several folders open, the app asks where; a setting always uses the active pane instead.
    - For text, it asks for a name and format (Markdown, TXT, HTML, JSON, CSV, XML, YAML).
    - You can also drag from the desktop, a browser, mail attachments and so on to a pane, folder or tab; the edge of a pane opens a split.
+   - Dragging within one drive moves, to another drive copies; hold `Ctrl` to always copy or `Shift` to always move.
+   - Dropped in FilesKmp, a file replaces one with the same name and folders are merged. The label beside the pointer says how many files will be replaced; the old ones go to the Recycle Bin (network places and USB drives have none, so there they can't be brought back).
+   - Hold `Alt` to always copy and give the new file another name if its name is taken. Pasting with `Ctrl+V` also gives a new name and replaces nothing.
    - It works the other way too: drag files out of the window onto the desktop, Explorer or another program. Windows' rules apply: the same drive moves, another drive copies; hold `Ctrl` to copy or `Shift` to move.
 3. Check progress and any options shown for conflicting names. Try a small selection first when planning a large operation. Files without permission or in use are skipped and listed on the job card, where you can retry them or continue as administrator; everything else is finished.
 4. Delete through the toolbar or context menu. Recycling depends on the location and Windows support. `Shift+Delete` permanently deletes items without sending them to the Recycle Bin.
-5. Press `Ctrl+Alt+R` to open the Recycle Bin, select items, and use Restore. Within the Recycle Bin, `Ctrl+Z` restores selected items; it is not a general undo for all file operations.
+5. Press `Ctrl+Alt+R` to open the Recycle Bin, select items, and use Restore. Within the Recycle Bin, `Ctrl+Z` restores selected items.
+6. `Ctrl+Z` takes back the last file operation: copy, move, rename, delete to the Recycle Bin, new items, zip and extract. Press it again for the one before, up to 50, until the app is closed. Undoing a copy puts the copy in the Recycle Bin; if something else now has the original name it is left alone and the reason is shown. Permanent deletes, shortcuts, operations run as administrator, and files dragged to other programs can't be undone.
 
 **Share a folder on the network:** right-click it, choose "Share on the network…", then pick the accounts and whether they may change files; Windows asks for administrator rights. Other PCs open `\\computer\share` and sign in with that account's password (accounts without a password can't sign in over the network). Connections are always encrypted and need Windows 8 or later. The same window stops sharing.
 

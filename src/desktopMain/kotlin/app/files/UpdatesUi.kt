@@ -7,6 +7,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
+import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.*
@@ -36,6 +38,72 @@ class Release(val version: String, val features: List<Feature>)
 
 /** What each version brought, newest first. Add the next version at the top. */
 val releases: List<Release> = listOf(
+    Release("1.6.0", listOf(
+        Feature(Icons.AutoMirrored.Outlined.Undo, "Ctrl+Z takes back file operations" to "Ctrl+Z 復原檔案操作",
+            "Copy, move, rename, delete, new items, zip and extract can be undone, one after another. Replaced files come back from the Recycle Bin, and undoing never overwrites anything newer." to
+                "複製、移動、重新命名、刪除、新增、壓縮與解壓縮都能依序復原。被取代的舊檔會從資源回收筒放回原位；復原時不會覆蓋較新的檔案。", key = "Undo"),
+        Feature(Icons.AutoMirrored.Outlined.DriveFileMove, "Dragging replaces files with the same name" to "拖曳遇到同名檔案會直接取代",
+            "The label beside the pointer says how many files a drop will replace; the old ones go to the Recycle Bin. Folders are merged. Hold Alt to copy and give the new file another name instead." to
+                "拖曳時，滑鼠旁的標籤會顯示將取代幾個檔案，舊檔會送進資源回收筒；同名資料夾則會合併。按住 Alt 會改成複製，並替新檔案另取名稱。"),
+        Feature(Icons.Outlined.NewReleases, "This page is complete again" to "補齊更新資訊",
+            "Everything new since 1.2.0 is listed here." to
+                "補上 1.2.0 之後每一版的新功能。"),
+    )),
+    Release("1.5.1", listOf(
+        Feature(Icons.Outlined.VisibilityOff, "Hidden items in every column" to "直欄檢視正確顯示隱藏項目",
+            "Showing or hiding hidden items now updates every open column and the folders expanded in the sidebar, not only the first column." to
+                "切換「顯示隱藏的項目」時，所有開啟的欄位與側邊欄展開的資料夾都會一起更新，不再只有第一欄。", key = "ToggleShowHiddenItems"),
+    )),
+    Release("1.5.0", listOf(
+        Feature(Icons.Outlined.TaskAlt, "One failed file no longer stops the job" to "一個檔案失敗，不再中斷整個工作",
+            "Copying, moving and deleting skip files that are in use or need permission, finish the rest and list the reasons. Retry them, or continue as administrator." to
+                "複製、移動、刪除遇到使用中或沒有權限的檔案會略過，完成其餘項目並列出原因；可以重試，或以系統管理員身分繼續。"),
+        Feature(Icons.Outlined.ContentPaste, "Clipboard and dragging shared with Windows" to "與 Windows 共用剪貼簿與拖放",
+            "Copy, paste and drag files to and from the desktop, Explorer and other programs. Paste goes to the pane under the pointer; pasted text can be saved as Markdown, TXT, HTML and more." to
+                "可以和桌面、檔案總管及其他程式互相複製、貼上與拖曳檔案。貼上時會放到滑鼠所在的窗格；貼上文字可存成 Markdown、TXT、HTML 等檔案。", key = "PasteItem"),
+        Feature(Icons.Outlined.Gif, "Video to GIF" to "影片轉 GIF",
+            "Right-click a video › Shortcuts › Video to GIF, and choose the start, length, width and frames per second." to
+                "在影片上按右鍵 ›「捷徑」›「影片轉 GIF」，可設定開始時間、長度、寬度與每秒張數。"),
+        Feature(Icons.Outlined.Bolt, "Shortcuts: new window and 13 ready-made ones" to "捷徑：全新視窗與 13 個實用捷徑",
+            "Drag step cards to reorder, insert steps anywhere, undo and redo. Tidy a folder, find duplicates, number files, shrink videos and more." to
+                "拖曳步驟卡片調整順序、在任意位置插入步驟，也能復原與重做。內建整理資料夾、找重複檔案、重新編號、壓縮影片等捷徑。", key = "OpenFlows", open = { it.flowsOpen = true }),
+        Feature(Icons.Outlined.FolderShared, "Safe folder sharing" to "安全的資料夾分享",
+            "Share a folder on your network with Windows' encrypted SMB 3, for the accounts you choose and read-only by default. Right-click a folder to start." to
+                "使用 Windows 的 SMB 3 加密在網路上分享資料夾，只開放給你選的帳號，預設唯讀。在資料夾上按右鍵即可設定。"),
+        Feature(Icons.Outlined.Palette, "New icons and right-click menu" to "新的圖示與右鍵選單",
+            "Clearer file icons, and a Windows 11 style menu with common actions as buttons. Arrow keys work in it too." to
+                "更清楚的檔案圖示，以及 Windows 11 風格的右鍵選單，常用動作排成按鈕，也能用方向鍵操作。"),
+        Feature(Icons.Outlined.Memory, "Uses less memory" to "使用更少記憶體",
+            "In our measurements about half as much as 1.4.1 while idle, and a third as much for the search index." to
+                "實測閒置時約為 1.4.1 的一半，搜尋索引約為三分之一。"),
+    )),
+    Release("1.4.1", listOf(
+        Feature(Icons.Outlined.ViewColumn, "Columns and Gallery layouts" to "直欄與圖庫檢視",
+            "Columns opens each folder beside the last one; Gallery shows one large picture with the others below." to
+                "直欄檢視會把每個資料夾接著開在右邊；圖庫檢視以大圖呈現，其他圖片排在下方。", key = "LayoutColumns"),
+        Feature(Icons.Outlined.Mouse, "Dragging, mouse buttons and progress" to "拖曳、滑鼠側鍵與進度",
+            "Drag files to the sidebar or a split pane, go back and forward with the mouse's side buttons, and follow file operations. Plugged-in drives appear by themselves." to
+                "可以拖曳到側邊欄與分割畫面、用滑鼠側鍵前往上一頁與下一頁，並查看檔案作業進度；插入的磁碟會自動出現。"),
+    )),
+    Release("1.4.0", listOf(
+        Feature(Icons.Outlined.NewReleases, "A tidier update page" to "調整更新資訊介面",
+            "The page that shows what an update changed was rearranged." to
+                "重新整理了顯示更新內容的畫面。"),
+    )),
+    Release("1.3.0", listOf(
+        Feature(Icons.Outlined.Movie, "Shortcuts: video and audio" to "捷徑：影片與音訊",
+            "Convert, compress and scale videos with the included FFmpeg." to
+                "使用內附的 FFmpeg 轉檔、壓縮與縮放影片。", key = "OpenFlows", open = { it.flowsOpen = true }),
+        Feature(Icons.Outlined.Description, "Quick preview of Word, OpenDocument and PowerPoint" to "快速預覽 Word、OpenDocument 與 PowerPoint",
+            "Text, tables and slides are shown even without Office installed." to
+                "沒有安裝 Office 也能查看文字、表格與投影片。", key = "QuickLook"),
+        Feature(Icons.Outlined.EditNote, "Shortcuts: file details" to "捷徑：檔案資訊",
+            "Set your own fields, file dates and attributes from a shortcut, and search by field with field:Status=Pending." to
+                "可在捷徑中設定自訂欄位、檔案日期與屬性，並用 field:狀態=待審 依欄位搜尋。", key = "OpenFlows", open = { it.flowsOpen = true }),
+        Feature(Icons.Outlined.BugReport, "Fixes" to "修正",
+            "A maximized window no longer covers the taskbar, and long right-click menus stay fully visible or scroll." to
+                "視窗最大化時不再遮住工作列；太長的右鍵選單會完整顯示或可以捲動。"),
+    )),
     Release("1.2.0", listOf(
         Feature(Icons.Outlined.Menu, "Windows' own right-click menu" to "Windows 系統右鍵選單",
             ("Right-click shows the Windows 11 menu's commands (from apps like VS Code, Terminal, PowerToys) under the app's own, and “Show more options” " +
@@ -171,6 +239,20 @@ fun UpdatesPage(s: AppState) {
             newer.forEach { r ->
                 SectionTitle(Icons.Outlined.AutoAwesome, tr("New in ${r.version}", "${r.version} 新功能"))
                 IntroGrid(s, r.features)
+            }
+            val older = releases - newer.toSet()
+            if (older.isNotEmpty()) SectionTitle(Icons.Outlined.History, tr("Earlier versions", "先前版本"))
+            older.forEach { r ->
+                var open by remember(r.version) { mutableStateOf(false) }
+                Hover(Modifier.fillMaxWidth().height(40.dp), onClick = { open = !open }) {
+                    Row(Modifier.align(Alignment.CenterStart).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(if (open) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight, null, Modifier.size(16.dp), tint = p.textSecondary)
+                        Spacer(Modifier.width(8.dp))
+                        T(r.version, size = 14.sp, weight = FontWeight.SemiBold); Spacer(Modifier.width(12.dp))
+                        T(r.features.joinToString(tr(", ", "、")) { it.titleText }, size = 12.sp, color = p.textSecondary)
+                    }
+                }
+                if (open) IntroGrid(s, r.features)
             }
             SectionTitle(Icons.Outlined.Explore, tr("Getting to know Files", "認識 Files"))
             IntroGrid(s, introduction)

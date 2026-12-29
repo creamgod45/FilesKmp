@@ -51,7 +51,6 @@ object Keymap {
         "EditPath" to listOf("Alt+D"),
         "NavigateBack" to listOf("Backspace"),
         "ShowShortcuts" to listOf("Ctrl+/"),
-        "RestoreItems" to listOf("Ctrl+Z"),
     )
 
     /**

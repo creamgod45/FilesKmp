@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.filled.*
@@ -258,6 +259,7 @@ fun FolderView(s: AppState, t: TabState, items: List<FileItem>) {
             MenuEntry(S.selectAll, Icons.Outlined.SelectAll, "Ctrl+A") { s.selectAll() },
             MenuEntry(S.refresh, Icons.Outlined.Refresh, "F5") { s.refresh() },
         ) else listOfNotNull(
+            s.undo.next?.let { what -> MenuEntry(tr("Undo ", "復原") + (if (S.zh) "「$what」" else what), Icons.AutoMirrored.Outlined.Undo, "Ctrl+Z") { s.undoLast() } },
             MenuEntry(S.newFolder, Icons.Filled.Folder, "Ctrl+Shift+N") { s.newFolder() },
             MenuEntry(S.textDocument, Icons.Outlined.Description) { s.newFile() },
             MenuEntry(S.paste, Icons.Outlined.ContentPaste, "Ctrl+V", enabled = s.canPaste, separatorBefore = true) { s.pasteHere(t) },

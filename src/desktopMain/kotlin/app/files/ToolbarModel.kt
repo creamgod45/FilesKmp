@@ -1,6 +1,7 @@
 package app.files
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.runtime.*
@@ -212,6 +213,8 @@ object TbCommands {
         TbCmd("GitClone", "複製儲存庫", "Clone repository", TbCategory.Git, Icons.Outlined.ContentCopy, enabled = { !it.tab.isVirtual && it.gitBusy == null }, run = { it.cloneDialogOpen = true }),
         // 資源回收筒
         TbCmd("OpenRecycleBin", "資源回收筒", "Recycle Bin", TbCategory.FileOps, Icons.Outlined.Delete, hotkey = "Ctrl+Alt+R", run = { it.navigate(RECYCLE_BIN) }),
+        // Ctrl+Z in the Recycle Bin restores the selection (AppState.undoLast).
+        TbCmd("Undo", "復原", "Undo", TbCategory.FileOps, Icons.AutoMirrored.Outlined.Undo, hotkey = "Ctrl+Z", run = { it.undoLast() }),
         TbCmd("RestoreItems", "還原", "Restore", TbCategory.FileOps, Icons.Outlined.RestoreFromTrash, enabled = { it.tab.isRecycleBin && sel(it) }, run = { it.restoreSelected() }),
         TbCmd("EmptyRecycleBin", "清空資源回收筒", "Empty Recycle Bin", TbCategory.FileOps, Icons.Outlined.DeleteSweep, hotkey = "Ctrl+Shift+Delete",
             enabled = { (it.recycleInfo?.first ?: 1L) > 0 && !it.emptyingRecycle }, run = { it.confirmEmptyRecycle = true }),

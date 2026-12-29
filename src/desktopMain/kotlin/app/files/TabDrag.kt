@@ -8,6 +8,8 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.isAltPressed
+import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.isShiftPressed
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -56,12 +58,17 @@ class FileDrag(val paths: List<String>, /** Started in another program. */ val e
     /** The files were cut: dropping moves them, wherever they land. */
     var move by mutableStateOf(false)
 
+    /** Alt counts once it was seen up, when the settings already ask for Alt to start a drag. */
+    internal var altReady = true
+    /** Alt: always a copy, and a name already taken gives the copy a new name. Without it the item there is replaced. */
+    val renames: Boolean get() = DragKeys.alt && altReady
+
     /**
-     * Explorer's rule: Ctrl copies, Shift moves; otherwise the same volume moves and another volume copies.
+     * Explorer's rule: Ctrl (and here Alt) copies, Shift moves; otherwise the same volume moves and another volume copies.
      * [folder] is where the pointer is.
      */
     fun movesInto(folder: String): Boolean = when {
-        DragKeys.ctrl -> false
+        DragKeys.ctrl || renames -> false
         DragKeys.shift || move -> true
         else -> (paths.ifEmpty { peek }).let { l -> l.isNotEmpty() && l.all { sameVolume(it, folder) } }
     }
@@ -81,13 +88,13 @@ class DropSpot(val folder: String, val rect: Rect)
 
 /**
  * The folder under the pointer: a sidebar folder, a folder in a list, a tab, or the pane itself. Null over
- * anything else, over the dragged items themselves, and over the folder they already are in (unless Ctrl copies them).
+ * anything else, over the dragged items themselves, and over the folder they already are in (unless Ctrl or Alt copies them).
  */
 fun AppState.dropSpot(d: FileDrag): DropSpot? {
     fun ok(f: String): Boolean {
         val from = d.paths.ifEmpty { d.peek }
         if (f.startsWith("::") || NetworkFs.isServer(f) || from.any { it.equals(f, true) || f.startsWith(it.trimEnd('\\') + "\\", true) }) return false
-        return DragKeys.ctrl || from.isEmpty() || !from.all { Fs.parent(it)?.trimEnd('\\').equals(f.trimEnd('\\'), true) }
+        return DragKeys.ctrl || d.renames || from.isEmpty() || !from.all { Fs.parent(it)?.trimEnd('\\').equals(f.trimEnd('\\'), true) }
     }
     folderDropRects.entries.firstOrNull { it.value.contains(d.pos) }?.let { return if (ok(it.key)) DropSpot(it.key, it.value) else null }
     rowDropRects.values.firstOrNull { it.second.contains(d.pos) }?.let { (f, r) -> if (ok(f)) return DropSpot(f, r) }
@@ -109,7 +116,7 @@ private fun AppState.nearSplitEdge(d: FileDrag): Boolean {
 fun AppState.finishFileDrag() {
     val d = fileDrag ?: return
     fileDrag = null
-    dropSpot(d)?.let { dropFiles(d.paths, it.folder, d.movesInto(it.folder)); return }
+    dropSpot(d)?.let { dropFiles(d.paths, it.folder, d.movesInto(it.folder), replace = !d.renames); return }
     if (d.splitsPane) splitZoneAt(d.pos, paneAreaRect)?.let { dropFolderIntoPanes(d.paths[0], it) }
 }
 
@@ -145,6 +152,7 @@ fun Modifier.fileDragSource(
             while (true) {
                 val ev = awaitPointerEvent(PointerEventPass.Initial)
                 val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                if (dragging) { DragKeys.set(ev.keyboardModifiers); if (!DragKeys.alt) s.fileDrag?.altReady = true }
                 if (ch.changedToUpIgnoreConsumed()) {
                     if (dragging) { ch.consume(); onEnd() }
                     break
@@ -153,7 +161,7 @@ fun Modifier.fileDragSource(
                 if (!dragging && (ch.position - down.position).getDistance() > slop) {
                     val heldMs = ch.uptimeMillis - down.uptimeMillis
                     if (heldMs < s.dragDelayMs || (s.dragNeedsAlt && !ev.keyboardModifiers.isAltPressed)) { eligible = false; continue }
-                    dragging = true; onStart(ch.position)
+                    dragging = true; DragKeys.set(ev.keyboardModifiers); onStart(ch.position); s.fileDrag?.altReady = !s.dragNeedsAlt
                 }
                 if (dragging) { ch.consume(); onMove(ch.position) }
             }
@@ -168,17 +176,20 @@ fun sameVolume(a: String, b: String): Boolean {
     return ra.equals(rb, ignoreCase = true)
 }
 
-/** Ctrl / Shift as held right now, so a drag can switch between copy and move. */
+/** Ctrl / Shift / Alt as held right now, so a drag can switch between copy, move, and copy under a new name. */
 object DragKeys {
-    @Volatile var ctrl = false
-    @Volatile var shift = false
+    var ctrl by mutableStateOf(false)
+    var shift by mutableStateOf(false)
+    var alt by mutableStateOf(false)
+    /** As the pointer event says: a key released while a menu, a dialog or another program had the keyboard was never heard of here. */
+    fun set(m: androidx.compose.ui.input.pointer.PointerKeyboardModifiers) { ctrl = m.isCtrlPressed; shift = m.isShiftPressed; alt = m.isAltPressed }
     private var installed = false
     fun install() {
         if (installed) return
         installed = true
         java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().addKeyEventDispatcher { e ->
             if (e.id == java.awt.event.KeyEvent.KEY_PRESSED || e.id == java.awt.event.KeyEvent.KEY_RELEASED) {
-                ctrl = e.isControlDown; shift = e.isShiftDown
+                ctrl = e.isControlDown; shift = e.isShiftDown; alt = e.isAltDown
             }
             false
         }
@@ -207,9 +218,23 @@ fun FileDragOverlay(s: AppState) {
     val mv = target?.let { d.movesInto(it) } ?: d.move
     val verb = if (S.zh) (if (mv) "移動" else "複製") else (if (mv) "Move" else "Copy")
     val names = d.paths.ifEmpty { d.peek }
+    // What a drop here would replace, looked up away from the drawing thread.
+    val clash by androidx.compose.runtime.produceState(0 to 0, target, names) {
+        value = 0 to 0
+        if (target != null) value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val there = names.take(500).map { java.io.File(it) }.filter { it.parentFile?.path?.trimEnd('\\').equals(target.trimEnd('\\'), true).not() }.map { java.io.File(target, it.name) }.filter { it.exists() }
+            there.count { it.isFile } to there.count { it.isDirectory }
+        }
+    }
+    val note = when {
+        target == null || names.isEmpty() -> ""
+        d.renames -> tr("  ·  new name if taken", "  ·  同名時自動改名")
+        else -> (if (clash.first > 0) tr("  ·  replaces ${clash.first}", "  ·  取代 ${clash.first} 個同名檔案") else "") +
+            (if (clash.second > 0) tr("  ·  merges ${clash.second} folder(s)", "  ·  合併 ${clash.second} 個同名資料夾") else "")
+    }
     val label = (if (names.isEmpty()) when (d.kind) { ClipKind.Text -> tr("Text", "文字"); ClipKind.Picture -> tr("Picture", "圖片"); else -> tr("Files", "檔案") } else if (names.size == 1) java.io.File(names[0]).name else tr("${names.size} items", "${names.size} 個項目")) +
         (if (zone != null) "  →  ${if (zone.arrangement == PaneArrangement.Vertical) S.splitVertical else S.splitHorizontal}" else "") +
-        (if (target != null) "  →  $verb ${if (S.zh) "到" else "to"} ${java.io.File(target).name.ifEmpty { target }}" else "")
+        (if (target != null) "  →  $verb ${if (S.zh) "到" else "to"} ${java.io.File(target).name.ifEmpty { target }}" else "") + note
     Box(
         Modifier.offset { IntOffset(d.pos.x.roundToInt() + 12, d.pos.y.roundToInt() + 12) }
             .background(p.flyout, RoundedCornerShape(6.dp)).border(1.dp, p.controlStroke, RoundedCornerShape(6.dp))

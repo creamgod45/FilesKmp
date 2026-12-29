@@ -759,7 +759,7 @@ fun JobCard(job: CopyJob) {
             JobState.Queued -> tr("Waiting for the disk to be free", "等待磁碟空閒")
             JobState.Running -> if (job.uiScanning) tr("Scanning folders… ${job.uiTotalFiles} files, ${Fs.sizeText(job.uiTotal)}", "正在掃描資料夾… ${job.uiTotalFiles} 個檔案，${Fs.sizeText(job.uiTotal)}")
                 else "${job.uiDoneFiles} / ${job.uiTotalFiles} · ${Fs.sizeText(job.uiDone)} / ${Fs.sizeText(job.uiTotal)} · ${Fs.sizeText(job.uiSpeed.toLong())}/s"
-            JobState.Done -> tr("Done", "完成") + (if (job.uiTotal > 0) " · ${Fs.sizeText(job.uiTotal)}" else "") + (if (job.uiSpeed >= 1) " · ${Fs.sizeText(job.uiSpeed.toLong())}/s" else "")
+            JobState.Done -> tr("Done", "完成") + (if (job.uiTotal > 0) " · ${Fs.sizeText(job.uiTotal)}" else "") + (if (job.uiSpeed >= 1) " · ${Fs.sizeText(job.uiSpeed.toLong())}/s" else "") + job.replaced.get().let { n -> if (n > 0) tr(" · replaced $n (old ones: Recycle Bin)", " · 取代 $n 個，舊檔在資源回收筒").let { t -> if (job.destDir.startsWith("\\\\") || CopyEngine.isUsb(job.destDir)) tr(" · replaced $n", " · 取代 $n 個") else t } else "" }
             JobState.Partial -> tr("Done, except ${job.failures.size} item(s)", "已完成，${job.failures.size} 個項目無法處理")
             JobState.Failed -> tr("Stopped: ", "已停止：") + job.error
             JobState.Cancelled -> tr("Cancelled", "已取消")
